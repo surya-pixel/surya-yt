@@ -5,11 +5,18 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.audiofx.BassBoost
+import android.media.audiofx.Equalizer
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -18,6 +25,7 @@ import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import androidx.media.app.NotificationCompat.MediaStyle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,39 +41,104 @@ class SuryaPlaybackService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
+    private var audioManager: AudioManager? = null
+    private var focusRequest: AudioFocusRequest? = null
+    private var resumeOnFocusGain = false
+    private var noisyReceiverRegistered = false
+    private var equalizer: Equalizer? = null
+    private var bassBoost: BassBoost? = null
+
     private var cachedArtVideoId: String? = null
     private var cachedArtBitmap: Bitmap? = null
     private var fetchingVideoId: String? = null
     private var lastSyncedMetaVideoId: String? = null
     private var lastSyncedDurationMs: Long = -1L
 
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && PlaybackEngine.isPlaying) {
+                PlaybackEngine.pause()
+                updateNotification()
+            }
+        }
+    }
+
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                resumeOnFocusGain = false
+                PlaybackEngine.setVolume(100)
+                if (PlaybackEngine.isPlaying) {
+                    PlaybackEngine.pause()
+                    updateNotification()
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                if (PlaybackEngine.isPlaying) {
+                    resumeOnFocusGain = true
+                    PlaybackEngine.pause()
+                    updateNotification()
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                PlaybackEngine.setVolume(28)
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                PlaybackEngine.setVolume(100)
+                if (resumeOnFocusGain && !PlaybackEngine.isPlaying) {
+                    resumeOnFocusGain = false
+                    PlaybackEngine.play()
+                    updateNotification()
+                }
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         createChannel()
 
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "surya-yt:playback").apply {
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "auromax:playback").apply {
             setReferenceCounted(false)
         }
 
-        mediaSession = MediaSessionCompat(this, "SuryaYTMediaSession").apply {
+        if (!noisyReceiverRegistered) {
+            ContextCompat.registerReceiver(
+                this,
+                noisyReceiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            noisyReceiverRegistered = true
+        }
+
+        initAudioEffects()
+        applyEqPreset(PlaybackEngine.eqPreset)
+
+        mediaSession = MediaSessionCompat(this, "AuromaxMediaSession").apply {
             setCallback(object : MediaSessionCompat.Callback() {
                 override fun onPlay() {
+                    requestAudioFocus()
                     PlaybackEngine.play()
                     updateNotification()
                 }
 
                 override fun onPause() {
+                    resumeOnFocusGain = false
                     PlaybackEngine.pause()
                     updateNotification()
                 }
 
                 override fun onSkipToNext() {
+                    requestAudioFocus()
                     PlaybackEngine.nextTrack(this@SuryaPlaybackService)
                     updateNotification()
                 }
 
                 override fun onSkipToPrevious() {
+                    requestAudioFocus()
                     PlaybackEngine.prevTrack(this@SuryaPlaybackService)
                     updateNotification()
                 }
@@ -76,6 +149,7 @@ class SuryaPlaybackService : Service() {
                 }
 
                 override fun onStop() {
+                    resumeOnFocusGain = false
                     PlaybackEngine.stopAll()
                     stopForegroundService()
                 }
@@ -84,25 +158,121 @@ class SuryaPlaybackService : Service() {
         }
 
         PlaybackEngine.setServiceSyncListener {
+            if (PlaybackEngine.isPlaying) requestAudioFocus()
             updateNotification()
         }
         PlaybackEngine.setProgressSyncListener {
             syncMediaSessionProgress()
         }
+        PlaybackEngine.setEqPresetAppliedListener { preset ->
+            applyEqPreset(preset)
+        }
+    }
+
+    private fun initAudioEffects() {
+        runCatching {
+            equalizer = Equalizer(0, 0).apply { enabled = true }
+        }
+        runCatching {
+            bassBoost = BassBoost(0, 0).apply { enabled = true }
+        }
+    }
+
+    private fun applyEqPreset(preset: EqPreset) {
+        val eq = equalizer ?: return
+        runCatching {
+            val bands = eq.numberOfBands.toInt()
+            if (bands <= 0) return
+            val range = eq.bandLevelRange
+            val min = range[0].toInt()
+            val max = range[1].toInt()
+            val span = (max - min) / 2
+            val gains = when (preset) {
+                EqPreset.FLAT -> listOf(0f, 0f, 0f, 0f, 0f)
+                EqPreset.BASS_BOOST -> listOf(0.85f, 0.5f, 0.0f, 0.15f, 0.25f)
+                EqPreset.VOCAL -> listOf(-0.2f, 0.1f, 0.65f, 0.55f, 0.2f)
+                EqPreset.NIGHT_DRIVE -> listOf(0.55f, 0.35f, -0.1f, 0.35f, 0.5f)
+                EqPreset.KUTHU -> listOf(0.95f, 0.6f, 0.15f, 0.5f, 0.7f)
+            }
+            for (i in 0 until bands) {
+                val factor = gains.getOrElse(i) { 0f }
+                val level = (factor * span).toInt().coerceIn(min, max).toShort()
+                eq.setBandLevel(i.toShort(), level)
+            }
+        }
+        runCatching {
+            bassBoost?.let { bb ->
+                if (bb.strengthSupported) {
+                    val strength: Short = when (preset) {
+                        EqPreset.BASS_BOOST -> 700
+                        EqPreset.KUTHU -> 850
+                        EqPreset.NIGHT_DRIVE -> 450
+                        else -> 0
+                    }
+                    bb.setStrength(strength)
+                }
+            }
+        }
+    }
+
+    private fun requestAudioFocus() {
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                .setAcceptsDelayedFocusGain(true)
+                .setOnAudioFocusChangeListener(focusChangeListener)
+                .build()
+                .also { focusRequest = it }
+            am.requestAudioFocus(req)
+        } else {
+            @Suppress("DEPRECATION")
+            am.requestAudioFocus(
+                focusChangeListener,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN
+            )
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            focusRequest?.let { am.abandonAudioFocusRequest(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            am.abandonAudioFocus(focusChangeListener)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_PLAY_PAUSE -> PlaybackEngine.togglePlay(this)
-            ACTION_NEXT -> PlaybackEngine.nextTrack(this)
-            ACTION_PREV -> PlaybackEngine.prevTrack(this)
+            ACTION_PLAY_PAUSE -> {
+                if (!PlaybackEngine.isPlaying) requestAudioFocus()
+                PlaybackEngine.togglePlay(this)
+            }
+            ACTION_NEXT -> {
+                requestAudioFocus()
+                PlaybackEngine.nextTrack(this)
+            }
+            ACTION_PREV -> {
+                requestAudioFocus()
+                PlaybackEngine.prevTrack(this)
+            }
             ACTION_STOP -> {
+                resumeOnFocusGain = false
                 PlaybackEngine.stopAll()
                 stopForegroundService()
                 return START_NOT_STICKY
             }
         }
 
+        if (PlaybackEngine.isPlaying) requestAudioFocus()
         PlaybackEngine.getOrCreateWebView(applicationContext)
         updateNotification()
         return START_STICKY
@@ -120,6 +290,14 @@ class SuryaPlaybackService : Service() {
     override fun onDestroy() {
         PlaybackEngine.setServiceSyncListener(null)
         PlaybackEngine.setProgressSyncListener(null)
+        PlaybackEngine.setEqPresetAppliedListener(null)
+        if (noisyReceiverRegistered) {
+            runCatching { unregisterReceiver(noisyReceiver) }
+            noisyReceiverRegistered = false
+        }
+        abandonAudioFocus()
+        runCatching { equalizer?.release() }
+        runCatching { bassBoost?.release() }
         serviceScope.cancel()
         wakeLock?.let { if (it.isHeld) it.release() }
         mediaSession?.release()
@@ -127,6 +305,7 @@ class SuryaPlaybackService : Service() {
     }
 
     private fun stopForegroundService() {
+        abandonAudioFocus()
         wakeLock?.let { if (it.isHeld) it.release() }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -320,10 +499,10 @@ class SuryaPlaybackService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "surya-yt Media Playback",
+                "Auromax Audio Playback",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Background playback controls for surya-yt"
+                description = "Background playback controls for Auromax"
                 setShowBadge(false)
             }
             val nm = getSystemService(NotificationManager::class.java)

@@ -1,10 +1,14 @@
 package com.suryayt.music
 
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.animation.core.RepeatMode as AnimRepeatMode
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -17,6 +21,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -27,24 +32,29 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.request.SuccessResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
 
-val ObsidianBg = Color(0xFF07080D)
-val PanelSurface = Color(0xFF10131C)
-val GlassElevated = Color(0xFF161B28)
-val CyanSignal = Color(0xFF00F0FF)
-val VermilionGlow = Color(0xFFFF4D2E)
+val ObsidianBg = Color(0xFF121212)
+val PanelSurface = Color(0xFF1A1A1A)
+val GlassElevated = Color(0xFF262626)
+val CyanSignal = Color(0xFF1ED760)
+val VermilionGlow = Color(0xFFFF4D5E)
 val AmberTelemetry = Color(0xFFF59E0B)
-val TextBone = Color(0xFFF3F5F9)
-val TextSlate = Color(0xFF8E96AA)
-val HairlineGlow = Color(0x2200F0FF)
+val TextBone = Color(0xFFFFFFFF)
+val TextSlate = Color(0xFFB3B3B3)
+val HairlineGlow = Color(0x1CFFFFFF)
 
 @Composable
 fun CyberWaveBackground(isPlaying: Boolean, modifier: Modifier = Modifier) {
@@ -256,19 +266,165 @@ fun OrbitalSpectrumDeck(
 }
 
 @Composable
+fun rememberDominantColor(
+    imageUrl: String?,
+    fallback: Color = Color(0xFF282828)
+): State<Color> {
+    val context = LocalContext.current
+    var target by remember(imageUrl) { mutableStateOf(fallback) }
+
+    LaunchedEffect(imageUrl) {
+        if (imageUrl.isNullOrBlank()) {
+            target = fallback
+            return@LaunchedEffect
+        }
+        val sampled = withContext(Dispatchers.IO) {
+            runCatching {
+                val loader = ImageLoader(context)
+                val req = ImageRequest.Builder(context)
+                    .data(imageUrl)
+                    .size(48, 48)
+                    .allowHardware(false)
+                    .build()
+                val res = loader.execute(req) as? SuccessResult ?: return@runCatching fallback
+                val bmp = (res.drawable as? BitmapDrawable)?.bitmap ?: return@runCatching fallback
+                sampleVibrantTint(bmp, fallback)
+            }.getOrDefault(fallback)
+        }
+        target = sampled
+    }
+
+    return animateColorAsState(
+        targetValue = target,
+        animationSpec = tween(durationMillis = 550),
+        label = "dominantAlbumTint"
+    )
+}
+
+private fun sampleVibrantTint(bitmap: Bitmap, fallback: Color): Color {
+    var rSum = 0L
+    var gSum = 0L
+    var bSum = 0L
+    var count = 0L
+    val w = bitmap.width
+    val h = bitmap.height
+    val stepX = (w / 12).coerceAtLeast(1)
+    val stepY = (h / 12).coerceAtLeast(1)
+    var x = 0
+    while (x < w) {
+        var y = 0
+        while (y < h) {
+            val px = bitmap.getPixel(x, y)
+            val a = (px ushr 24) and 0xFF
+            if (a > 200) {
+                val r = (px ushr 16) and 0xFF
+                val g = (px ushr 8) and 0xFF
+                val b = px and 0xFF
+                val maxC = maxOf(r, g, b)
+                val minC = minOf(r, g, b)
+                val sat = maxC - minC
+                if (maxC in 40..235 && sat >= 24) {
+                    rSum += r
+                    gSum += g
+                    bSum += b
+                    count++
+                }
+            }
+            y += stepY
+        }
+        x += stepX
+    }
+    if (count == 0L) return fallback
+    val avgR = (rSum / count).toInt().coerceIn(28, 175)
+    val avgG = (gSum / count).toInt().coerceIn(28, 175)
+    val avgB = (bSum / count).toInt().coerceIn(28, 175)
+    return Color(avgR, avgG, avgB)
+}
+
+@Composable
+fun LiveEqBars(
+    isPlaying: Boolean,
+    color: Color = CyanSignal,
+    modifier: Modifier = Modifier
+) {
+    val infinite = rememberInfiniteTransition(label = "eqBars")
+    val b1 by infinite.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), AnimRepeatMode.Reverse),
+        label = "eq1"
+    )
+    val b2 by infinite.animateFloat(
+        initialValue = 0.9f,
+        targetValue = 0.3f,
+        animationSpec = infiniteRepeatable(tween(520, easing = LinearEasing), AnimRepeatMode.Reverse),
+        label = "eq2"
+    )
+    val b3 by infinite.animateFloat(
+        initialValue = 0.4f,
+        targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(tween(370, easing = LinearEasing), AnimRepeatMode.Reverse),
+        label = "eq3"
+    )
+
+    val levels = if (isPlaying) listOf(b1, b2, b3) else listOf(0.45f, 0.75f, 0.35f)
+    Canvas(modifier = modifier.size(16.dp, 14.dp)) {
+        val gap = 2.dp.toPx()
+        val bw = (size.width - gap * 2f) / 3f
+        levels.forEachIndexed { idx, frac ->
+            val h = size.height * frac
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(idx * (bw + gap), size.height - h),
+                size = Size(bw, h),
+                cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+            )
+        }
+    }
+}
+
+@Composable
+fun SquareAlbumArt(
+    thumbnailUrl: String?,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .shadow(22.dp, RoundedCornerShape(14.dp), ambientColor = accentColor, spotColor = accentColor)
+            .clip(RoundedCornerShape(14.dp))
+            .background(GlassElevated),
+        contentAlignment = Alignment.Center
+    ) {
+        if (!thumbnailUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = thumbnailUrl,
+                contentDescription = "Album Artwork",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
+
+@Composable
 fun WaveformSeekBar(
     currentTime: Float,
     duration: Float,
     onSeek: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val fraction = if (duration > 0f) (currentTime / duration).coerceIn(0f, 1f) else 0f
-    val bars = 38
+    var dragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+    val liveFraction = if (duration > 0f) (currentTime / duration).coerceIn(0f, 1f) else 0f
+    val fraction = if (dragging) dragFraction else liveFraction
 
     Canvas(
         modifier = modifier
             .fillMaxWidth()
-            .height(34.dp)
+            .height(28.dp)
             .pointerInput(duration) {
                 detectTapGestures { offset ->
                     if (duration > 0f && size.width > 0) {
@@ -277,22 +433,56 @@ fun WaveformSeekBar(
                     }
                 }
             }
+            .pointerInput(duration) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        if (duration > 0f && size.width > 0) {
+                            dragging = true
+                            dragFraction = (offset.x / size.width).coerceIn(0f, 1f)
+                        }
+                    },
+                    onDragEnd = {
+                        if (dragging && duration > 0f) {
+                            onSeek(dragFraction * duration)
+                        }
+                        dragging = false
+                    },
+                    onDragCancel = {
+                        dragging = false
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        if (size.width > 0) {
+                            dragFraction = (change.position.x / size.width).coerceIn(0f, 1f)
+                        }
+                    }
+                )
+            }
     ) {
-        val gap = 3.dp.toPx()
-        val bw = (size.width - gap * (bars - 1)) / bars
-        for (i in 0 until bars) {
-            val pos = i / bars.toFloat()
-            val profile = 0.32f + 0.68f * abs(sin(i * 0.58f + 0.4f))
-            val bh = size.height * profile
-            val top = (size.height - bh) / 2f
-            val active = pos <= fraction
+        val trackHeight = 4.dp.toPx()
+        val cy = size.height / 2f
+        val top = cy - trackHeight / 2f
+        drawRoundRect(
+            color = Color(0x3DFFFFFF),
+            topLeft = Offset(0f, top),
+            size = Size(size.width, trackHeight),
+            cornerRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
+        )
+        val fillW = (size.width * fraction).coerceIn(0f, size.width)
+        if (fillW > 0f) {
             drawRoundRect(
-                color = if (active) CyanSignal else Color(0x33FFFFFF),
-                topLeft = Offset(i * (bw + gap), top),
-                size = Size(bw, bh),
-                cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                color = Color.White,
+                topLeft = Offset(0f, top),
+                size = Size(fillW, trackHeight),
+                cornerRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
             )
         }
+        val thumbRadius = if (dragging) 7.5.dp.toPx() else 5.5.dp.toPx()
+        drawCircle(
+            color = Color.White,
+            radius = thumbRadius,
+            center = Offset(fillW.coerceIn(thumbRadius, (size.width - thumbRadius).coerceAtLeast(thumbRadius)), cy)
+        )
     }
 }
 
@@ -303,103 +493,36 @@ fun PulsingStatusChip(
     quality: StreamQuality = PlaybackEngine.streamQuality,
     modifier: Modifier = Modifier
 ) {
-    val infinite = rememberInfiniteTransition(label = "led")
-    val ledAlpha by infinite.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(650), AnimRepeatMode.Reverse),
-        label = "ledAlpha"
-    )
-
-    val (label, color) = when {
-        isBuffering -> "SYNCING STREAM" to AmberTelemetry
-        isPlaying -> "LIVE // ${quality.badge}" to CyanSignal
-        else -> "DECK STANDBY" to TextSlate
+    val label = when {
+        isBuffering -> "Buffering"
+        isPlaying -> quality.label
+        else -> "Ready"
+    }
+    val dotColor = when {
+        isBuffering -> AmberTelemetry
+        isPlaying -> CyanSignal
+        else -> TextSlate
     }
 
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(999.dp))
             .background(GlassElevated)
-            .border(1.dp, color.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(7.dp)
-                .alpha(if (isPlaying || isBuffering) ledAlpha else 0.7f)
+                .size(6.dp)
                 .clip(CircleShape)
-                .background(color)
+                .background(dotColor)
         )
         Text(
             text = label,
-            color = color,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold
+            color = TextBone,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium
         )
-    }
-}
-
-@Composable
-fun BootSplashOverlay(visible: Boolean) {
-    if (!visible) return
-    val infinite = rememberInfiniteTransition(label = "boot")
-    val sweep by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing)),
-        label = "bootSweep"
-    )
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(ObsidianBg),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(modifier = Modifier.size(110.dp), contentAlignment = Alignment.Center) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawArc(
-                        color = CyanSignal,
-                        startAngle = sweep,
-                        sweepAngle = 110f,
-                        useCenter = false,
-                        style = Stroke(3.dp.toPx(), cap = StrokeCap.Round)
-                    )
-                    drawArc(
-                        color = VermilionGlow,
-                        startAngle = sweep + 180f,
-                        sweepAngle = 90f,
-                        useCenter = false,
-                        style = Stroke(3.dp.toPx(), cap = StrokeCap.Round)
-                    )
-                }
-                Text(
-                    text = "A",
-                    color = TextBone,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 28.sp
-                )
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-            Text(
-                text = "Auromax",
-                color = TextBone,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.5.sp
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "INITIALIZING AUDIO...",
-                color = CyanSignal,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp
-            )
-        }
     }
 }

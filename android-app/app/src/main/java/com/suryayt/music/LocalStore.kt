@@ -110,6 +110,86 @@ class LocalStore(context: Context) {
         return current
     }
 
+    fun loadSearchHistory(): List<String> {
+        val raw = prefs.getString("search_history_v1", "[]") ?: "[]"
+        val arr = runCatching { JSONArray(raw) }.getOrDefault(JSONArray())
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val item = arr.optString(i).trim()
+                if (item.isNotBlank()) add(item)
+            }
+        }
+    }
+
+    fun addSearchHistory(query: String): List<String> {
+        val q = query.trim()
+        if (q.length < 2) return loadSearchHistory()
+        val updated = (listOf(q) + loadSearchHistory().filterNot { it.equals(q, ignoreCase = true) }).take(10)
+        val arr = JSONArray()
+        updated.forEach { arr.put(it) }
+        prefs.edit().putString("search_history_v1", arr.toString()).apply()
+        return updated
+    }
+
+    fun removeSearchHistory(query: String): List<String> {
+        val updated = loadSearchHistory().filterNot { it.equals(query, ignoreCase = true) }
+        val arr = JSONArray()
+        updated.forEach { arr.put(it) }
+        prefs.edit().putString("search_history_v1", arr.toString()).apply()
+        return updated
+    }
+
+    fun clearSearchHistory() {
+        prefs.edit().putString("search_history_v1", "[]").apply()
+    }
+
+    fun loadEqPreset(): EqPreset {
+        val name = prefs.getString("eq_preset_v1", EqPreset.FLAT.name)
+        return EqPreset.entries.firstOrNull { it.name == name } ?: EqPreset.FLAT
+    }
+
+    fun saveEqPreset(preset: EqPreset) {
+        prefs.edit().putString("eq_preset_v1", preset.name).apply()
+    }
+
+    fun exportLibraryJson(): String {
+        val root = JSONObject()
+        root.put("likedTracks", serializeTrackList(loadLikedTracks()))
+        val plArr = JSONArray()
+        for (pl in loadPlaylists()) {
+            plArr.put(
+                JSONObject().apply {
+                    put("id", pl.id)
+                    put("title", pl.title)
+                    put("tracks", serializeTrackList(pl.tracks))
+                }
+            )
+        }
+        root.put("playlists", plArr)
+        return root.toString(2)
+    }
+
+    fun importLibraryJson(raw: String): Pair<List<Track>, List<Playlist>> {
+        val obj = JSONObject(raw)
+        val importedLiked = parseTrackList(obj.optJSONArray("likedTracks") ?: JSONArray())
+        val mergedLiked = (importedLiked + loadLikedTracks()).distinctBy { it.videoId }
+        saveLikedTracks(mergedLiked)
+
+        val plArr = obj.optJSONArray("playlists") ?: JSONArray()
+        val importedPlaylists = buildList {
+            for (i in 0 until plArr.length()) {
+                val p = plArr.optJSONObject(i) ?: continue
+                val id = p.optString("id")
+                val title = p.optString("title", "Restored Playlist")
+                val tracks = parseTrackList(p.optJSONArray("tracks") ?: JSONArray())
+                if (id.isNotBlank()) add(Playlist(id, title, tracks))
+            }
+        }
+        val mergedPlaylists = (importedPlaylists + loadPlaylists()).distinctBy { it.id }
+        savePlaylists(mergedPlaylists)
+        return mergedLiked to mergedPlaylists
+    }
+
     private fun parseTrackList(arr: JSONArray): List<Track> = buildList {
         for (i in 0 until arr.length()) {
             val obj = arr.getJSONObject(i)

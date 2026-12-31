@@ -441,6 +441,66 @@ app.get('/api/spotify/import', async (req, res) => {
   }
 });
 
+app.get('/api/youtube/lyrics', async (req, res) => {
+  const rawTitle = String(req.query.title || '').trim();
+  const rawArtist = String(req.query.artist || '').trim();
+  if (!rawTitle) {
+    return res.status(400).json({ error: 'Track title is required.' });
+  }
+
+  // Strip common YouTube channel/video suffixes for clean lyrics matching
+  const cleanedTitle = rawTitle
+    .replace(/[\(\[][^\)\]]*(official|video|lyric|audio|4k|8k|hd|teaser|promo|tamil|full\s*song|bgm|mv)[^\)\]]*[\)\]]/gi, ' ')
+    .replace(/\s*\|\s*.+$/, ' ')
+    .replace(/\s*[-–—]\s*(official|video|lyric|audio).*$/i, ' ')
+    .replace(/^@\S+\s*[-–—]?\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const songHead = cleanedTitle.split(/\s*[-–—]\s*/)[0].trim() || cleanedTitle;
+  const searchTerm = [songHead, rawArtist.replace(/think music india|sony music south|sun tv|divo music|t-series tamil|saregamapa|aditya music/gi, '')]
+    .filter(Boolean)
+    .join(' ')
+    .trim();
+
+  try {
+    const lrRes = await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(searchTerm)}`, {
+      headers: { 'User-Agent': 'Auromax/1.4.0' },
+    });
+    if (!lrRes.ok) {
+      return res.status(404).json({ error: 'Lyrics unavailable right now.' });
+    }
+    const items = await lrRes.json();
+    if (!Array.isArray(items) || items.length === 0) {
+      const retryRes = await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(songHead)}`, {
+        headers: { 'User-Agent': 'Auromax/1.4.0' },
+      });
+      const retryItems = retryRes.ok ? await retryRes.json() : [];
+      if (!Array.isArray(retryItems) || retryItems.length === 0) {
+        return res.status(404).json({ error: 'No lyrics found for this track yet.' });
+      }
+      const best = retryItems.find((x) => x.syncedLyrics || x.plainLyrics) || retryItems[0];
+      return res.json({
+        trackName: best.trackName || songHead,
+        artistName: best.artistName || rawArtist,
+        syncedLyrics: best.syncedLyrics || '',
+        plainLyrics: best.plainLyrics || '',
+      });
+    }
+    const best = items.find((x) => x.syncedLyrics) || items.find((x) => x.plainLyrics) || items[0];
+    return res.json({
+      trackName: best.trackName || songHead,
+      artistName: best.artistName || rawArtist,
+      syncedLyrics: best.syncedLyrics || '',
+      plainLyrics: best.plainLyrics || '',
+    });
+  } catch (err) {
+    return res.status(502).json({
+      error: `Lyrics lookup failed: ${err instanceof Error ? err.message : 'Network error'}`,
+    });
+  }
+});
+
 app.get(['/auromax.apk', '/surya-yt.apk'], (_req, res) => {
   const apkPath = path.join(__dirname, 'public', 'auromax.apk');
   res.setHeader('Content-Type', 'application/vnd.android.package-archive');

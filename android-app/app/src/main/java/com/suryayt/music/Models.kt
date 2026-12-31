@@ -40,6 +40,26 @@ enum class StreamQuality(val label: String, val ytLevel: String, val badge: Stri
     LOW("SAVER", "small", "64k LOW")
 }
 
+enum class EqPreset(val label: String) {
+    FLAT("Flat"),
+    BASS_BOOST("Bass Boost"),
+    VOCAL("Vocal Clarity"),
+    NIGHT_DRIVE("Night Drive"),
+    KUTHU("Kuthu Punch")
+}
+
+data class LyricsLine(
+    val timeSec: Float,
+    val text: String
+)
+
+data class LyricsPayload(
+    val trackName: String,
+    val artistName: String,
+    val syncedLines: List<LyricsLine>,
+    val plainLyrics: String
+)
+
 private fun thumb(id: String) = "https://i.ytimg.com/vi/$id/hqdefault.jpg"
 
 val CURATED_STATIONS = listOf(

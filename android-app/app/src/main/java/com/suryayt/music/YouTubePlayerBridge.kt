@@ -71,20 +71,32 @@ object PlaybackEngine {
     var repeatMode by mutableStateOf(RepeatMode.ALL)
     var playbackRate by mutableFloatStateOf(1.0f)
     var streamQuality by mutableStateOf(StreamQuality.HIGH)
+    var eqPreset by mutableStateOf(EqPreset.FLAT)
     var playerError by mutableStateOf<String?>(null)
     var activeStationId by mutableStateOf<String?>(null)
     var activeStationMood by mutableStateOf<String?>(null)
+    var activeContextTitle by mutableStateOf("New Tamil Hits")
     var isExpandingPlaylist by mutableStateOf(false)
+    var priorityCount by mutableIntStateOf(0)
+    var sleepRemainingSec by mutableIntStateOf(0)
+    var sleepEndOfTrack by mutableStateOf(false)
 
     private var webView: BackgroundYouTubeWebView? = null
+    private var appStore: LocalStore? = null
     private var isReady = false
     private var pendingVideoId: String? = null
     private var onServiceSync: (() -> Unit)? = null
     private var onProgressSync: (() -> Unit)? = null
     private var onStationExpanded: ((String, List<Track>) -> Unit)? = null
+    private var onTrackRecorded: ((List<Track>) -> Unit)? = null
+    private var onEqPresetApplied: ((EqPreset) -> Unit)? = null
+    private var onNotice: ((String) -> Unit)? = null
     private var lastProgressNotifyMs = 0L
     private var expandCycle = 0
+    private val playedShuffleIds = mutableSetOf<String>()
     private val expandScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var sleepJob: kotlinx.coroutines.Job? = null
+    private var errorSkipJob: kotlinx.coroutines.Job? = null
 
     fun setServiceSyncListener(listener: (() -> Unit)?) {
         onServiceSync = listener
@@ -98,12 +110,36 @@ object PlaybackEngine {
         onStationExpanded = listener
     }
 
+    fun setTrackRecordedListener(listener: ((List<Track>) -> Unit)?) {
+        onTrackRecorded = listener
+    }
+
+    fun setEqPresetAppliedListener(listener: ((EqPreset) -> Unit)?) {
+        onEqPresetApplied = listener
+    }
+
+    fun setNoticeListener(listener: ((String) -> Unit)?) {
+        onNotice = listener
+    }
+
+    fun ensureStore(appContext: Context): LocalStore {
+        return appStore ?: LocalStore(appContext.applicationContext).also { appStore = it }
+    }
+
+    private fun recordCurrentTrackInStore(context: Context? = null) {
+        val track = currentTrack ?: return
+        val store = context?.let { ensureStore(it) } ?: appStore ?: return
+        val updated = store.recordRecentlyPlayed(track)
+        onTrackRecorded?.invoke(updated)
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     fun getOrCreateWebView(appContext: Context): BackgroundYouTubeWebView {
+        ensureStore(appContext)
         webView?.let { return it }
 
         val wv = BackgroundYouTubeWebView(appContext.applicationContext).apply {
-            setBackgroundColor(Color.parseColor("#07080D"))
+            setBackgroundColor(Color.parseColor("#121212"))
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -126,8 +162,11 @@ object PlaybackEngine {
                     onStateCb = { state ->
                         when (state) {
                             1 -> {
+                                errorSkipJob?.cancel()
+                                playerError = null
                                 isPlaying = true
                                 isBuffering = false
+                                recordCurrentTrackInStore()
                                 onServiceSync?.invoke()
                             }
                             2 -> {
@@ -160,11 +199,19 @@ object PlaybackEngine {
                         isPlaying = false
                         isBuffering = false
                         playerError = when (code) {
-                            101, 150 -> "Uploader restricted embedded playback for this track."
-                            100 -> "This YouTube track is unavailable or private."
-                            else -> "Playback error (code $code)."
+                            101, 150 -> "Track blocked on embed — skipping to next..."
+                            100 -> "Track unavailable — skipping to next..."
+                            else -> "Playback error ($code) — skipping..."
                         }
+                        onNotice?.invoke(playerError ?: "Skipping unavailable track...")
                         onServiceSync?.invoke()
+                        errorSkipJob?.cancel()
+                        errorSkipJob = expandScope.launch {
+                            kotlinx.coroutines.delay(1300)
+                            if (queue.size > 1) {
+                                nextTrack(null)
+                            }
+                        }
                     }
                 ),
                 "SuryaAndroid"
@@ -198,12 +245,17 @@ object PlaybackEngine {
     }
 
     fun playStation(context: Context, station: Station, shuffled: Boolean) {
-        activeStationId = station.id
-        activeStationMood = station.mood
         shuffle = shuffled
         val list = if (shuffled) station.tracks.shuffled() else station.tracks
         if (list.isNotEmpty()) {
-            playTrackNow(context, list.first(), list, station.id, station.mood)
+            playTrackNow(
+                context = context,
+                track = list.first(),
+                newQueue = list,
+                stationId = station.id,
+                stationMood = station.mood,
+                contextTitle = station.name
+            )
         }
     }
 
@@ -212,12 +264,17 @@ object PlaybackEngine {
         track: Track,
         newQueue: List<Track>? = null,
         stationId: String? = null,
-        stationMood: String? = null
+        stationMood: String? = null,
+        contextTitle: String? = null
     ) {
+        ensureStore(context)
         playerError = null
         if (!newQueue.isNullOrEmpty()) {
             activeStationId = stationId
             activeStationMood = stationMood
+            activeContextTitle = contextTitle ?: stationMood ?: "Queue"
+            playedShuffleIds.clear()
+            priorityCount = 0
             val idx = newQueue.indexOfFirst { it.videoId == track.videoId }.coerceAtLeast(0)
             queue = newQueue
             queueIndex = idx
@@ -233,6 +290,7 @@ object PlaybackEngine {
                 queueIndex = insertAt
             }
         }
+        playedShuffleIds.add(track.videoId)
         currentTime = 0f
         duration = 0f
         isPlaying = true
@@ -242,9 +300,11 @@ object PlaybackEngine {
     }
 
     fun jumpToIndex(context: Context, idx: Int) {
+        ensureStore(context)
         val track = queue.getOrNull(idx) ?: return
         playerError = null
         queueIndex = idx
+        playedShuffleIds.add(track.videoId)
         currentTime = 0f
         duration = 0f
         isPlaying = true
@@ -254,33 +314,44 @@ object PlaybackEngine {
     }
 
     fun enqueue(context: Context, track: Track) {
+        ensureStore(context)
         if (queue.isEmpty()) {
-            playTrackNow(context, track)
+            playTrackNow(context, track, listOf(track), contextTitle = "Queue")
             return
         }
-        queue = queue + track
+        val updated = queue.toMutableList()
+        val insertAt = (queueIndex + 1 + priorityCount).coerceAtMost(updated.size)
+        updated.add(insertAt, track)
+        queue = updated
+        priorityCount += 1
         onServiceSync?.invoke()
     }
 
     fun enqueueNext(context: Context, track: Track) {
+        ensureStore(context)
         if (queue.isEmpty()) {
-            playTrackNow(context, track)
+            playTrackNow(context, track, listOf(track), contextTitle = "Queue")
             return
         }
         val updated = queue.toMutableList()
         val insertAt = (queueIndex + 1).coerceAtMost(updated.size)
         updated.add(insertAt, track)
         queue = updated
+        priorityCount += 1
         onServiceSync?.invoke()
     }
 
     fun removeQueueAt(idx: Int) {
         if (idx !in queue.indices) return
+        if (idx > queueIndex && idx <= queueIndex + priorityCount) {
+            priorityCount = (priorityCount - 1).coerceAtLeast(0)
+        }
         val updated = queue.toMutableList()
         updated.removeAt(idx)
         queue = updated
         if (updated.isEmpty()) {
             queueIndex = 0
+            priorityCount = 0
             stopAll()
         } else if (idx < queueIndex) {
             queueIndex = (queueIndex - 1).coerceAtLeast(0)
@@ -306,6 +377,7 @@ object PlaybackEngine {
     }
 
     fun togglePlay(context: Context) {
+        ensureStore(context)
         if (currentTrack == null) return
         if (isPlaying) {
             pause()
@@ -329,13 +401,29 @@ object PlaybackEngine {
 
     fun nextTrack(context: Context? = null) {
         if (queue.isEmpty()) return
-        val nextIdx = when {
-            shuffle && queue.size > 1 -> ((0 until queue.size).filter { it != queueIndex }).random()
-            queueIndex + 1 < queue.size -> queueIndex + 1
-            repeatMode == RepeatMode.ALL -> 0
-            else -> return
+        val nextIdx = if (priorityCount > 0 && queueIndex + 1 < queue.size) {
+            priorityCount -= 1
+            queueIndex + 1
+        } else if (shuffle && queue.size > 1) {
+            val unplayed = queue.indices.filter { idx ->
+                idx != queueIndex && !playedShuffleIds.contains(queue[idx].videoId)
+            }
+            if (unplayed.isNotEmpty()) {
+                unplayed.random()
+            } else {
+                playedShuffleIds.clear()
+                currentTrack?.let { playedShuffleIds.add(it.videoId) }
+                ((0 until queue.size).filter { it != queueIndex }).random()
+            }
+        } else {
+            when {
+                queueIndex + 1 < queue.size -> queueIndex + 1
+                repeatMode == RepeatMode.ALL -> 0
+                else -> return
+            }
         }
         queueIndex = nextIdx
+        queue.getOrNull(nextIdx)?.let { playedShuffleIds.add(it.videoId) }
         currentTime = 0f
         duration = 0f
         isPlaying = true
@@ -347,9 +435,16 @@ object PlaybackEngine {
 
     private fun checkAndExpandQueue() {
         if (queue.isEmpty()) return
-        val remaining = queue.size - 1 - queueIndex
-        if (remaining <= 2) {
-            expandPlaylistQueue()
+        if (shuffle) {
+            val unplayedCount = queue.count { !playedShuffleIds.contains(it.videoId) }
+            if (unplayedCount <= 2) {
+                expandPlaylistQueue()
+            }
+        } else {
+            val remaining = queue.size - 1 - queueIndex
+            if (remaining <= 2) {
+                expandPlaylistQueue()
+            }
         }
     }
 
@@ -360,31 +455,51 @@ object PlaybackEngine {
         val stId = activeStationId
         val cycle = expandCycle++
         val artistHint = currentTrack?.artist?.takeIf { it.isNotBlank() && it != "YouTube" }
-        val pool = when (mood) {
+        val titleHint = currentTrack?.title
+            ?.replace(Regex("""\([^)]*\)|\[[^\]]*\]|\|.*"""), " ")
+            ?.trim()
+            ?.take(32)
+            ?.takeIf { it.isNotBlank() }
+
+        val dynamicQueries = listOfNotNull(
+            artistHint?.let { "$it tamil hit song" },
+            titleHint?.let { "$it similar tamil song" }
+        )
+        val pool = dynamicQueries + when (mood) {
             "Romantic" -> listOf(
                 "tamil romantic melody love song official",
                 "tamil love hit song sid sriram pradeep kumar",
-                "gv prakash harris jayaraj tamil melody song"
+                "gv prakash harris jayaraj tamil melody song",
+                "karthik naresh iyer tamil love melody",
+                "tamil evergreen melody video song"
             )
             "Energetic" -> listOf(
                 "tamil kuthu dance hit song official anirudh",
                 "tamil mass beat song vijay ajith rajinikanth",
-                "tamil fast beat dance song dsp thaman"
+                "tamil fast beat dance song dsp thaman",
+                "hiphop tamizha santhosh narayanan tamil dance",
+                "tamil party dance hit song"
             )
             "ARR" -> listOf(
                 "ar rahman tamil hit song official",
                 "ar rahman tamil melody classic song",
-                "ar rahman vinnaithaandi varuvaaya alaipayuthey song"
+                "ar rahman vinnaithaandi varuvaaya alaipayuthey song",
+                "ar rahman tamil 2000s 2010s hit song",
+                "ar rahman tamil dance melody official"
             )
             "Yuvan" -> listOf(
                 "yuvan shankar raja hit tamil song",
                 "yuvan shankar raja melody song tamil",
-                "paiyaa mankatha 7g rainbow colony song"
+                "paiyaa mankatha 7g rainbow colony song",
+                "yuvan shankar raja love melody video song",
+                "yuvan shankar raja mass tamil track"
             )
             else -> listOf(
                 "latest tamil hit song 2025 2026 official",
                 "trending tamil song anirudh sai abhyankkar",
-                artistHint?.let { "$it tamil hit song" } ?: "tamil new movie hit song official"
+                "tamil new movie hit song official video",
+                "gv prakash anirudh sai abhyankkar tamil song",
+                "tamil hit melody and dance tracks"
             )
         }
         val query = pool[cycle % pool.size]
@@ -396,6 +511,7 @@ object PlaybackEngine {
                     if (fresh.isNotEmpty()) {
                         queue = queue + fresh
                         stId?.let { id -> onStationExpanded?.invoke(id, fresh) }
+                        onNotice?.invoke("Added ${fresh.size} new songs to $activeContextTitle")
                         onServiceSync?.invoke()
                     }
                 }
@@ -431,6 +547,46 @@ object PlaybackEngine {
         onServiceSync?.invoke()
     }
 
+    fun setEq(preset: EqPreset) {
+        eqPreset = preset
+        onEqPresetApplied?.invoke(preset)
+    }
+
+    fun setVolume(percent: Int) {
+        val clamped = percent.coerceIn(0, 100)
+        exec("window.suryaVolume && window.suryaVolume($clamped);")
+    }
+
+    fun setSleepMinutes(minutes: Int) {
+        sleepJob?.cancel()
+        sleepEndOfTrack = false
+        if (minutes <= 0) {
+            sleepRemainingSec = 0
+            return
+        }
+        sleepRemainingSec = minutes * 60
+        sleepJob = expandScope.launch {
+            while (sleepRemainingSec > 0) {
+                kotlinx.coroutines.delay(1000L)
+                sleepRemainingSec -= 1
+            }
+            pause()
+            onNotice?.invoke("Sleep timer finished — playback paused")
+        }
+    }
+
+    fun setSleepAfterSong() {
+        sleepJob?.cancel()
+        sleepRemainingSec = 0
+        sleepEndOfTrack = true
+    }
+
+    fun cancelSleepTimer() {
+        sleepJob?.cancel()
+        sleepRemainingSec = 0
+        sleepEndOfTrack = false
+    }
+
     fun stopAll() {
         isPlaying = false
         isBuffering = false
@@ -439,6 +595,12 @@ object PlaybackEngine {
     }
 
     private fun handleEnded() {
+        if (sleepEndOfTrack) {
+            sleepEndOfTrack = false
+            pause()
+            onNotice?.invoke("Paused at end of track (Sleep Timer)")
+            return
+        }
         if (repeatMode == RepeatMode.ONE) {
             seekTo(0f)
             play()
@@ -474,7 +636,7 @@ object PlaybackEngine {
                 padding: 0;
                 width: 100%;
                 height: 100%;
-                background: #07080D;
+                background: #121212;
                 overflow: hidden;
               }
             </style>
@@ -545,6 +707,9 @@ object PlaybackEngine {
               };
               window.suryaRate = function(rate) {
                 if (player && player.setPlaybackRate) player.setPlaybackRate(rate);
+              };
+              window.suryaVolume = function(pct) {
+                if (player && player.setVolume) player.setVolume(pct);
               };
             </script>
           </body>
