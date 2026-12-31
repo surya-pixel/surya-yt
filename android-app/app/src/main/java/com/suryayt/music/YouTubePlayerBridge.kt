@@ -93,6 +93,7 @@ object PlaybackEngine {
     private var onNotice: ((String) -> Unit)? = null
     private var lastProgressNotifyMs = 0L
     private var expandCycle = 0
+    private var consecutiveErrors = 0
     private val playedShuffleIds = mutableSetOf<String>()
     private val expandScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var sleepJob: kotlinx.coroutines.Job? = null
@@ -163,6 +164,7 @@ object PlaybackEngine {
                         when (state) {
                             1 -> {
                                 errorSkipJob?.cancel()
+                                consecutiveErrors = 0
                                 playerError = null
                                 isPlaying = true
                                 isBuffering = false
@@ -198,19 +200,24 @@ object PlaybackEngine {
                     onErrorCb = { code ->
                         isPlaying = false
                         isBuffering = false
-                        playerError = when (code) {
-                            101, 150 -> "Track blocked on embed — skipping to next..."
-                            100 -> "Track unavailable — skipping to next..."
-                            else -> "Playback error ($code) — skipping..."
+                        consecutiveErrors += 1
+                        val msg = when (code) {
+                            101, 150, 153 -> "Track embed restricted — playing next song"
+                            100 -> "Track unavailable — playing next song"
+                            else -> "Track skipped (error $code)"
                         }
-                        onNotice?.invoke(playerError ?: "Skipping unavailable track...")
-                        onServiceSync?.invoke()
-                        errorSkipJob?.cancel()
-                        errorSkipJob = expandScope.launch {
-                            kotlinx.coroutines.delay(1300)
-                            if (queue.size > 1) {
+                        if (queue.size > 1 && consecutiveErrors <= 4) {
+                            playerError = null
+                            onNotice?.invoke(msg)
+                            onServiceSync?.invoke()
+                            errorSkipJob?.cancel()
+                            errorSkipJob = expandScope.launch {
+                                kotlinx.coroutines.delay(900)
                                 nextTrack(null)
                             }
+                        } else {
+                            playerError = msg
+                            onServiceSync?.invoke()
                         }
                     }
                 ),
@@ -239,9 +246,9 @@ object PlaybackEngine {
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
             )
+            wv.onResume()
+            wv.resumeTimers()
         }
-        wv.onResume()
-        wv.resumeTimers()
     }
 
     fun playStation(context: Context, station: Station, shuffled: Boolean) {
@@ -667,6 +674,10 @@ object PlaybackEngine {
                   },
                   events: {
                     onReady: function() {
+                      try {
+                        if (player && player.unMute) player.unMute();
+                        if (player && player.setVolume) player.setVolume(100);
+                      } catch (e) {}
                       SuryaAndroid.notifyReady();
                       if (timer) clearInterval(timer);
                       timer = setInterval(function() {
@@ -688,6 +699,7 @@ object PlaybackEngine {
               }
               window.suryaLoad = function(id, quality) {
                 if (player && player.loadVideoById) {
+                  try { if (player.unMute) player.unMute(); } catch (e) {}
                   player.loadVideoById({ videoId: id, suggestedQuality: quality || 'default' });
                 }
               };
@@ -697,7 +709,10 @@ object PlaybackEngine {
                 }
               };
               window.suryaPlay = function() {
-                if (player && player.playVideo) player.playVideo();
+                if (player && player.playVideo) {
+                  try { if (player.unMute) player.unMute(); } catch (e) {}
+                  player.playVideo();
+                }
               };
               window.suryaPause = function() {
                 if (player && player.pauseVideo) player.pauseVideo();

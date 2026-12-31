@@ -110,7 +110,7 @@ val CURATED_STATIONS = listOf(
             Track("ATElufr0OiE", "Mudhal Nee Mudivum Nee - Title Track Video Song | Darbuka Siva | Sid Sriram", "SonyMusicSouthVEVO", thumb("ATElufr0OiE"), "5:36"),
             Track("OTsOIpHd7_M", "Maara | Yaar Azhaippadhu Video Song | Ghibran | Thamarai | Sid Sriram | Dhilip Kumar", "Think Music India", thumb("OTsOIpHd7_M"), "3:33"),
             Track("b-IJaMCIhm8", "Kalla Nikkiriye | Anbil Avan | Ashok Selvan | Preity | Govind Vasantha | Sid Sriram | R.Ka", "Think Music India", thumb("b-IJaMCIhm8"), "4:03"),
-            Track("nZ6CBdquM1U", "Vennila Veliye Varuvayaa - Song With Lyrics | Yuvan | Karthik | Ramba | Hariharan | HD Aud", "Saregama Tamil", thumb("nZ6CBdquM1U"), "5:17"),
+            Track("P2n2eanETpQ", "Mun Paniyaa — Nandha | Yuvan Shankar Raja", "Ayngaran Music", thumb("P2n2eanETpQ"), "4:56"),
             Track("sRxpsyP6ax8", "Kannai Thiranthu | Ullam HD Video Song + HD Audio | Mithun Tejaswi,Priyamani | Yuvan Shank", "UnderRated & Forgotten", thumb("sRxpsyP6ax8"), "4:36"),
             Track("CMiBZ6-S9v8", "Iragai Poley Video Song | Naan Mahaan Alla | Karthi, Kajal Aggarwal | Yuvan Shankar Raja |", "Think Music India", thumb("CMiBZ6-S9v8"), "5:23"),
             Track("WKrYtNV18NA", "Iragai Poley | Naan Mahaan Alla | Karthi | Kajal Aggarwal | Yuvan Shankar Raja | Suseenthi", "Think Music India", thumb("WKrYtNV18NA"), "5:13"),

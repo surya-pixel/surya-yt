@@ -405,24 +405,8 @@ fun AuromaxApp() {
             .fillMaxSize()
             .background(ObsidianBg)
     ) {
-        // Persistent off-screen WebView for continuous background YouTube audio
-        Box(
-            modifier = Modifier
-                .size(2.dp)
-                .alpha(0.01f)
-        ) {
-            AndroidView(
-                factory = { ctx ->
-                    FrameLayout(ctx).also { frame ->
-                        PlaybackEngine.attachToContainer(frame, ctx.applicationContext)
-                    }
-                },
-                update = { frame ->
-                    PlaybackEngine.attachToContainer(frame, frame.context.applicationContext)
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+        // Persistent off-screen WebView (>=200px for YouTube embed policy) isolated from rapid timer recompositions
+        PersistentWebViewHost()
 
         Scaffold(
             containerColor = ObsidianBg,
@@ -1724,6 +1708,7 @@ private fun PlaylistDetailView(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .background(ObsidianBg)
             .background(
                 Brush.verticalGradient(
                     colorStops = arrayOf(
@@ -2828,6 +2813,7 @@ private fun FullNowPlayingScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(ObsidianBg)
             .background(
                 Brush.verticalGradient(
                     colorStops = arrayOf(
@@ -3180,6 +3166,7 @@ private fun LyricsSheetOverlay(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(ObsidianBg)
             .background(
                 Brush.verticalGradient(listOf(dominant.copy(alpha = 0.9f), ObsidianBg))
             )
@@ -3776,6 +3763,24 @@ private fun LibraryBackupDialog(
             TextButton(onClick = onDismiss) { Text("Close", color = TextSlate) }
         }
     )
+}
+
+@Composable
+private fun PersistentWebViewHost() {
+    Box(
+        modifier = Modifier
+            .size(240.dp, 220.dp)
+            .alpha(0f)
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                FrameLayout(ctx).also { frame ->
+                    PlaybackEngine.attachToContainer(frame, ctx.applicationContext)
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+    }
 }
 
 private fun formatTimecode(seconds: Float): String {

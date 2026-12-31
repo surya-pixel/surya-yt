@@ -232,17 +232,18 @@ app.get('/api/youtube/search', async (req, res) => {
     const data = JSON.parse(match[1]);
     const renderers = collectVideoRenderers(data);
     const seen = new Set();
-    const tracks = [];
+    const candidates = [];
     for (const r of renderers) {
       if (seen.has(r.videoId)) continue;
       const mapped = mapVideoRenderer(r);
       if (!mapped) continue;
       if (!allowJukebox && !isSingleSongTrack(mapped)) continue;
       seen.add(mapped.videoId);
-      tracks.push(mapped);
-      if (tracks.length >= 18) break;
+      candidates.push(mapped);
+      if (candidates.length >= 26) break;
     }
 
+    const tracks = (await filterEmbeddableTracks(candidates)).slice(0, 18);
     return res.json({ source: 'youtube-web', jukebox: allowJukebox, tracks });
   } catch (err) {
     return res.status(502).json({
@@ -250,6 +251,25 @@ app.get('/api/youtube/search', async (req, res) => {
     });
   }
 });
+
+async function isEmbeddableVideo(videoId) {
+  try {
+    const res = await fetch(
+      `https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}&format=json`,
+      { signal: AbortSignal.timeout(2500) }
+    );
+    return res.ok;
+  } catch {
+    return true;
+  }
+}
+
+async function filterEmbeddableTracks(tracks) {
+  const checks = await Promise.all(
+    tracks.map(async (t) => ((await isEmbeddableVideo(t.videoId)) ? t : null))
+  );
+  return checks.filter(Boolean);
+}
 
 function parseDurationMinutes(dur) {
   if (!dur || dur === 'LIVE') return 999;
@@ -289,7 +309,7 @@ app.get('/api/youtube/tamil-fresh', async (_req, res) => {
       'new tamil video song 2025 2026 official',
       'trending tamil melody video song',
     ];
-    const all = [];
+    const candidates = [];
     const seen = new Set();
     for (const q of queries) {
       const ytUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`;
@@ -310,12 +330,13 @@ app.get('/api/youtube/tamil-fresh', async (_req, res) => {
         const mapped = mapVideoRenderer(r);
         if (mapped && isSingleSongTrack(mapped)) {
           seen.add(mapped.videoId);
-          all.push(mapped);
+          candidates.push(mapped);
         }
-        if (all.length >= 16) break;
+        if (candidates.length >= 24) break;
       }
-      if (all.length >= 16) break;
+      if (candidates.length >= 24) break;
     }
+    const all = (await filterEmbeddableTracks(candidates)).slice(0, 16);
     return res.json({ tracks: all });
   } catch (err) {
     return res.status(502).json({
@@ -360,14 +381,14 @@ async function findBestYouTubeSong(title, artist) {
     if (!match) return null;
     const data = JSON.parse(match[1]);
     const renderers = collectVideoRenderers(data);
-    let fallback = null;
+    const pool = [];
     for (const r of renderers) {
       const mapped = mapVideoRenderer(r);
-      if (!mapped) continue;
-      if (!fallback) fallback = mapped;
-      if (isSingleSongTrack(mapped)) return mapped;
+      if (mapped && isSingleSongTrack(mapped)) pool.push(mapped);
+      if (pool.length >= 4) break;
     }
-    return fallback;
+    const embeddable = await filterEmbeddableTracks(pool);
+    return embeddable[0] || pool[0] || null;
   } catch {
     return null;
   }
