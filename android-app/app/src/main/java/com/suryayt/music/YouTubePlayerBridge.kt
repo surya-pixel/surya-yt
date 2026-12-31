@@ -73,9 +73,15 @@ object PlaybackEngine {
     private var isReady = false
     private var pendingVideoId: String? = null
     private var onServiceSync: (() -> Unit)? = null
+    private var onProgressSync: (() -> Unit)? = null
+    private var lastProgressNotifyMs = 0L
 
     fun setServiceSyncListener(listener: (() -> Unit)?) {
         onServiceSync = listener
+    }
+
+    fun setProgressSyncListener(listener: (() -> Unit)?) {
+        onProgressSync = listener
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -127,8 +133,14 @@ object PlaybackEngine {
                         }
                     },
                     onProgressCb = { t, d ->
+                        val prevDur = duration
                         currentTime = t
                         if (d > 0f) duration = d
+                        val now = System.currentTimeMillis()
+                        if ((d > 0f && prevDur <= 0f) || now - lastProgressNotifyMs >= 1000L) {
+                            lastProgressNotifyMs = now
+                            onProgressSync?.invoke()
+                        }
                     },
                     onErrorCb = { code ->
                         isPlaying = false

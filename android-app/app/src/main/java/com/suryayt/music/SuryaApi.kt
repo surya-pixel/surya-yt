@@ -84,6 +84,37 @@ object SuryaApi {
         }
     }
 
+    suspend fun importSpotifyPlaylist(playlistUrl: String): Result<Pair<String, List<Track>>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val encoded = URLEncoder.encode(playlistUrl.trim(), "UTF-8")
+                val body = getJson("$BASE_URL/api/spotify/import?url=$encoded")
+                val title = body.optString("title", "Spotify Playlist")
+                val arr = body.optJSONArray("tracks") ?: return@runCatching (title to emptyList())
+                val tracks = buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.getJSONObject(i)
+                        val videoId = obj.optString("videoId")
+                        if (videoId.isNotBlank()) {
+                            add(
+                                Track(
+                                    videoId = videoId,
+                                    title = obj.optString("title", "Track"),
+                                    artist = obj.optString("artist", "YouTube"),
+                                    thumbnail = obj.optString(
+                                        "thumbnail",
+                                        "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+                                    ),
+                                    duration = obj.optString("duration", "YT")
+                                )
+                            )
+                        }
+                    }
+                }
+                title to tracks
+            }
+        }
+
     private fun getJson(endpoint: String): JSONObject {
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"

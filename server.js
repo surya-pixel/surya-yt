@@ -324,10 +324,127 @@ app.get('/api/youtube/tamil-fresh', async (_req, res) => {
   }
 });
 
-app.get('/surya-yt.apk', (_req, res) => {
-  const apkPath = path.join(__dirname, 'public', 'surya-yt.apk');
+function extractSpotifyPlaylistId(input) {
+  if (!input || typeof input !== 'string') return null;
+  const trimmed = input.trim();
+  if (/^[a-zA-Z0-9]{22}$/.test(trimmed)) return trimmed;
+  const uriMatch = trimmed.match(/spotify:playlist:([a-zA-Z0-9]{15,30})/);
+  if (uriMatch) return uriMatch[1];
+  try {
+    const u = new URL(trimmed);
+    if (u.hostname.includes('spotify.com')) {
+      const m = u.pathname.match(/\/playlist\/([a-zA-Z0-9]{15,30})/);
+      if (m) return m[1];
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function findBestYouTubeSong(title, artist) {
+  const cleanArtist = String(artist || '').replace(/\u00a0/g, ' ').split(',')[0].trim();
+  const query = `${title} ${cleanArtist} official audio song`;
+  const ytUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
+  try {
+    const ytRes = await fetch(ytUrl, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+    });
+    if (!ytRes.ok) return null;
+    const html = await ytRes.text();
+    const match = html.match(/var ytInitialData = (\{.+?\});<\/script>/);
+    if (!match) return null;
+    const data = JSON.parse(match[1]);
+    const renderers = collectVideoRenderers(data);
+    let fallback = null;
+    for (const r of renderers) {
+      const mapped = mapVideoRenderer(r);
+      if (!mapped) continue;
+      if (!fallback) fallback = mapped;
+      if (isSingleSongTrack(mapped)) return mapped;
+    }
+    return fallback;
+  } catch {
+    return null;
+  }
+}
+
+app.get('/api/spotify/import', async (req, res) => {
+  const rawUrl = String(req.query.url || '').trim();
+  const playlistId = extractSpotifyPlaylistId(rawUrl);
+  if (!playlistId) {
+    return res.status(400).json({
+      error: 'Please enter a valid public Spotify playlist URL (e.g. https://open.spotify.com/playlist/...).',
+    });
+  }
+
+  try {
+    const spRes = await fetch(`https://open.spotify.com/embed/playlist/${playlistId}`, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      },
+    });
+    if (!spRes.ok) {
+      return res.status(404).json({
+        error: 'Unable to load Spotify playlist. Make sure the playlist is public.',
+      });
+    }
+    const html = await spRes.text();
+    const nextMatch = html.match(/<script id="__NEXT_DATA__" type="application\/json">(.+?)<\/script>/);
+    if (!nextMatch) {
+      return res.status(502).json({ error: 'Could not read tracks from this Spotify playlist.' });
+    }
+    const payload = JSON.parse(nextMatch[1]);
+    const entity = payload?.props?.pageProps?.state?.data?.entity;
+    const rawTracks = Array.isArray(entity?.trackList) ? entity.trackList : [];
+    if (rawTracks.length === 0) {
+      return res.status(404).json({ error: 'No tracks found in this Spotify playlist.' });
+    }
+
+    const playlistTitle = String(entity?.name || 'Imported Spotify Playlist').slice(0, 100);
+    const slice = rawTracks.slice(0, 25);
+    const matched = [];
+    const seenIds = new Set();
+
+    for (let i = 0; i < slice.length; i += 5) {
+      const batch = slice.slice(i, i + 5);
+      const results = await Promise.all(
+        batch.map((item) => findBestYouTubeSong(item.title || '', item.subtitle || ''))
+      );
+      for (const track of results) {
+        if (track && !seenIds.has(track.videoId)) {
+          seenIds.add(track.videoId);
+          matched.push(track);
+        }
+      }
+    }
+
+    if (matched.length === 0) {
+      return res.status(404).json({ error: 'No playable YouTube matches found for this playlist.' });
+    }
+
+    return res.json({
+      title: playlistTitle,
+      totalInPlaylist: rawTracks.length,
+      importedCount: matched.length,
+      tracks: matched,
+    });
+  } catch (err) {
+    return res.status(502).json({
+      error: `Spotify import failed: ${err instanceof Error ? err.message : 'Network error'}`,
+    });
+  }
+});
+
+app.get(['/auromax.apk', '/surya-yt.apk'], (_req, res) => {
+  const apkPath = path.join(__dirname, 'public', 'auromax.apk');
   res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-  res.setHeader('Content-Disposition', 'attachment; filename="surya-yt.apk"');
+  res.setHeader('Content-Disposition', 'attachment; filename="Auromax.apk"');
   res.sendFile(apkPath);
 });
 
@@ -339,5 +456,5 @@ app.get('*', (_req, res) => {
 });
 
 app.listen(PORT, HOST, () => {
-  console.log(`Sonora server listening at http://localhost:${PORT}`);
+  console.log(`Auromax server listening at http://localhost:${PORT}`);
 });

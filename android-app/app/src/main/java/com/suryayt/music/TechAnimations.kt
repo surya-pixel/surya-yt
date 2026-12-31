@@ -378,16 +378,16 @@ fun BootSplashOverlay(visible: Boolean) {
                     )
                 }
                 Text(
-                    text = "YT",
+                    text = "A",
                     color = TextBone,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 24.sp
+                    fontSize = 28.sp
                 )
             }
             Spacer(modifier = Modifier.height(16.dp))
             Text(
-                text = "surya-yt",
+                text = "Auromax",
                 color = TextBone,
                 fontSize = 26.sp,
                 fontWeight = FontWeight.Bold,
@@ -395,7 +395,7 @@ fun BootSplashOverlay(visible: Boolean) {
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "INITIALIZING AUDIO MATRIX...",
+                text = "INITIALIZING AUDIO...",
                 color = CyanSignal,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 11.sp

@@ -60,17 +60,31 @@ val CURATED_STATIONS = listOf(
         )
     ),
     Station(
-        id = "anirudh-hits",
-        name = "Anirudh & Mass",
-        tagline = "High-energy Tamil chartbusters & single tracks.",
-        mood = "Anirudh",
+        id = "tamil-romantic",
+        name = "Tamil Romantic Latest",
+        tagline = "Latest Tamil love singles & soothing melodies.",
+        mood = "Romantic",
         tracks = listOf(
+            Track("067FqlIxEWA", "Dheema — Love Insurance Kompany | Anirudh", "Sony Music South", thumb("067FqlIxEWA"), "3:49"),
+            Track("EvMS73TWIQA", "Urugi Urugi — Joe | Siddhu Kumar", "Think Music India", thumb("EvMS73TWIQA"), "4:10"),
+            Track("pkP8YkRGNIo", "O.M - Senjudare — Sai Abhyankkar", "Divo Music", thumb("pkP8YkRGNIo"), "2:30"),
+            Track("r3oAMDsC-8Y", "Eppadi Vandhaayo — Aaromaley", "Mini Music", thumb("r3oAMDsC-8Y"), "3:55"),
+            Track("sphPuFUveuM", "Vaama Vaama — Idhayam Murali | Thaman", "Think Music India", thumb("sphPuFUveuM"), "3:43"),
+            Track("Wjew3Rc1PYI", "Rathinamo — Tamil Indie", "Sony Music South", thumb("Wjew3Rc1PYI"), "3:11")
+        )
+    ),
+    Station(
+        id = "tamil-energetic",
+        name = "Tamil Energetic & Kuthu",
+        tagline = "High-voltage Tamil dance tracks & mass beats.",
+        mood = "Energetic",
+        tracks = listOf(
+            Track("KUN5Uf9mObQ", "Arabic Kuthu — Beast | Anirudh", "Sun TV", thumb("KUN5Uf9mObQ"), "4:42"),
             Track("neOasLBWoy0", "Monica — Coolie | Anirudh", "Sun TV", thumb("neOasLBWoy0"), "3:06"),
             Track("5WsUIeNAtbM", "Manasilaayo — Vettaiyan | Anirudh", "Sony Music South", thumb("5WsUIeNAtbM"), "4:00"),
-            Track("KUN5Uf9mObQ", "Arabic Kuthu — Beast | Anirudh", "Sun TV", thumb("KUN5Uf9mObQ"), "4:42"),
-            Track("tFX2UvkQj44", "Dippam Dappam — Kaathuvaakula", "SonyMusicSouthVEVO", thumb("tFX2UvkQj44"), "3:26"),
-            Track("oLgzs8nut3A", "Ullaallaa — Petta | Anirudh", "Sony Music South", thumb("oLgzs8nut3A"), "4:12"),
-            Track("DlZavKYK_P8", "Putaapu Gang — Jailer 2 | Anirudh", "Sun TV", thumb("DlZavKYK_P8"), "2:42")
+            Track("IQiZgElywYs", "Kalasala Kalasala — Osthe | Thaman", "Sony Music South", thumb("IQiZgElywYs"), "3:59"),
+            Track("BWx7MdyGr1A", "Pottu Thakku — Kuththu | Srikanth Deva", "Think Tapes", thumb("BWx7MdyGr1A"), "5:11"),
+            Track("oLgzs8nut3A", "Ullaallaa — Petta | Anirudh", "Sony Music South", thumb("oLgzs8nut3A"), "4:12")
         )
     ),
     Station(

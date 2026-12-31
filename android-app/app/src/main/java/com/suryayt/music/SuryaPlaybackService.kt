@@ -36,6 +36,8 @@ class SuryaPlaybackService : Service() {
     private var cachedArtVideoId: String? = null
     private var cachedArtBitmap: Bitmap? = null
     private var fetchingVideoId: String? = null
+    private var lastSyncedMetaVideoId: String? = null
+    private var lastSyncedDurationMs: Long = -1L
 
     override fun onCreate() {
         super.onCreate()
@@ -68,6 +70,11 @@ class SuryaPlaybackService : Service() {
                     updateNotification()
                 }
 
+                override fun onSeekTo(pos: Long) {
+                    PlaybackEngine.seekTo(pos / 1000f)
+                    syncMediaSessionProgress()
+                }
+
                 override fun onStop() {
                     PlaybackEngine.stopAll()
                     stopForegroundService()
@@ -78,6 +85,9 @@ class SuryaPlaybackService : Service() {
 
         PlaybackEngine.setServiceSyncListener {
             updateNotification()
+        }
+        PlaybackEngine.setProgressSyncListener {
+            syncMediaSessionProgress()
         }
     }
 
@@ -109,6 +119,7 @@ class SuryaPlaybackService : Service() {
 
     override fun onDestroy() {
         PlaybackEngine.setServiceSyncListener(null)
+        PlaybackEngine.setProgressSyncListener(null)
         serviceScope.cancel()
         wakeLock?.let { if (it.isHeld) it.release() }
         mediaSession?.release()
@@ -119,6 +130,20 @@ class SuryaPlaybackService : Service() {
         wakeLock?.let { if (it.isHeld) it.release() }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private fun resolveDurationMs(track: Track?): Long {
+        if (PlaybackEngine.duration > 0f) {
+            return (PlaybackEngine.duration * 1000f).toLong()
+        }
+        val raw = track?.duration?.trim() ?: return 0L
+        if (raw.equals("LIVE", ignoreCase = true) || raw.equals("YT", ignoreCase = true)) return 0L
+        val parts = raw.split(":").mapNotNull { it.toLongOrNull() }
+        return when (parts.size) {
+            3 -> (parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000L
+            2 -> (parts[0] * 60 + parts[1]) * 1000L
+            else -> 0L
+        }
     }
 
     private fun fetchArtworkIfNeeded(track: Track) {
@@ -150,6 +175,60 @@ class SuryaPlaybackService : Service() {
         }
     }
 
+    private fun syncMediaSessionProgress() {
+        val track = PlaybackEngine.currentTrack
+        val durationMs = resolveDurationMs(track)
+        val positionMs = (PlaybackEngine.currentTime * 1000f).toLong().coerceAtLeast(0L)
+        val stateCode = when {
+            PlaybackEngine.isBuffering -> PlaybackStateCompat.STATE_BUFFERING
+            PlaybackEngine.isPlaying -> PlaybackStateCompat.STATE_PLAYING
+            else -> PlaybackStateCompat.STATE_PAUSED
+        }
+
+        mediaSession?.setPlaybackState(
+            PlaybackStateCompat.Builder()
+                .setActions(
+                    PlaybackStateCompat.ACTION_PLAY or
+                        PlaybackStateCompat.ACTION_PAUSE or
+                        PlaybackStateCompat.ACTION_PLAY_PAUSE or
+                        PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
+                        PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
+                        PlaybackStateCompat.ACTION_SEEK_TO or
+                        PlaybackStateCompat.ACTION_STOP
+                )
+                .setState(
+                    stateCode,
+                    positionMs,
+                    if (PlaybackEngine.isPlaying) PlaybackEngine.playbackRate else 0f
+                )
+                .build()
+        )
+
+        if (track != null && (lastSyncedMetaVideoId != track.videoId || lastSyncedDurationMs != durationMs)) {
+            updateMetadataOnly(track, durationMs)
+        }
+    }
+
+    private fun updateMetadataOnly(track: Track?, durationMs: Long) {
+        val artwork = if (track != null && cachedArtVideoId == track.videoId) cachedArtBitmap else null
+        lastSyncedMetaVideoId = track?.videoId
+        lastSyncedDurationMs = durationMs
+
+        val metaBuilder = MediaMetadataCompat.Builder()
+            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, track?.title ?: "Auromax")
+            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, track?.artist ?: "YouTube Audio")
+        if (durationMs > 0L) {
+            metaBuilder.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs)
+        }
+        if (artwork != null) {
+            metaBuilder
+                .putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, artwork)
+                .putBitmap(MediaMetadataCompat.METADATA_KEY_ART, artwork)
+                .putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, artwork)
+        }
+        mediaSession?.setMetadata(metaBuilder.build())
+    }
+
     private fun updateNotification() {
         if (PlaybackEngine.isPlaying) {
             wakeLock?.let { if (!it.isHeld) it.acquire(4 * 60 * 60 * 1000L) }
@@ -162,37 +241,10 @@ class SuryaPlaybackService : Service() {
             fetchArtworkIfNeeded(track)
         }
         val artwork = if (track != null && cachedArtVideoId == track.videoId) cachedArtBitmap else null
+        val durationMs = resolveDurationMs(track)
 
-        val stateCode = if (PlaybackEngine.isPlaying) {
-            PlaybackStateCompat.STATE_PLAYING
-        } else {
-            PlaybackStateCompat.STATE_PAUSED
-        }
-
-        mediaSession?.setPlaybackState(
-            PlaybackStateCompat.Builder()
-                .setActions(
-                    PlaybackStateCompat.ACTION_PLAY or
-                        PlaybackStateCompat.ACTION_PAUSE or
-                        PlaybackStateCompat.ACTION_PLAY_PAUSE or
-                        PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
-                        PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
-                        PlaybackStateCompat.ACTION_STOP
-                )
-                .setState(stateCode, (PlaybackEngine.currentTime * 1000).toLong(), PlaybackEngine.playbackRate)
-                .build()
-        )
-
-        val metaBuilder = MediaMetadataCompat.Builder()
-            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, track?.title ?: "surya-yt")
-            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, track?.artist ?: "YouTube Audio")
-        if (artwork != null) {
-            metaBuilder
-                .putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, artwork)
-                .putBitmap(MediaMetadataCompat.METADATA_KEY_ART, artwork)
-                .putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, artwork)
-        }
-        mediaSession?.setMetadata(metaBuilder.build())
+        syncMediaSessionProgress()
+        updateMetadataOnly(track, durationMs)
 
         val notification = buildNotification(track, artwork)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -231,7 +283,7 @@ class SuryaPlaybackService : Service() {
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle(track?.title ?: "surya-yt")
+            .setContentTitle(track?.title ?: "Auromax")
             .setContentText(track?.artist ?: "YouTube Music Stream")
             .setContentIntent(openIntent)
             .setDeleteIntent(stopPending)

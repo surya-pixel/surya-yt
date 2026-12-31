@@ -56,7 +56,7 @@ import type {
   ViewMode,
 } from './types';
 
-const MOODS = ['All', 'New Tamil', 'Anirudh', 'ARR', 'Yuvan'];
+const MOODS = ['All', 'New Tamil', 'Romantic', 'Energetic', 'ARR', 'Yuvan'];
 const SEARCH_SUGGESTIONS = [
   'Sai Abhyankkar',
   'Anirudh Ravichander Tamil',
@@ -86,6 +86,8 @@ export default function App() {
   const [jukeboxMode, setJukeboxMode] = useState(false);
   const [urlInput, setUrlInput] = useState('');
   const [resolvingUrl, setResolvingUrl] = useState(false);
+  const [spotifyUrl, setSpotifyUrl] = useState('');
+  const [importingSpotify, setImportingSpotify] = useState(false);
 
   // Queue & playback state
   const [queue, setQueue] = useState<Track[]>(CURATED_STATIONS[0].tracks);
@@ -524,6 +526,51 @@ export default function App() {
     [urlInput, playTrackNow, showToast]
   );
 
+  const handleImportSpotify = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
+      const raw = spotifyUrl.trim();
+      if (!raw) return;
+      const activeUser = await ensureSignedIn();
+      if (!activeUser) return;
+      setImportingSpotify(true);
+      try {
+        const res = await fetch(`/api/spotify/import?url=${encodeURIComponent(raw)}`);
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Could not import Spotify playlist.');
+        }
+        const now = new Date().toISOString();
+        const tracks = (data.tracks || []).slice(0, 100).map((t: Track) => ({
+          videoId: t.videoId,
+          title: String(t.title || 'Track').slice(0, 200),
+          artist: String(t.artist || 'YouTube').slice(0, 120),
+          thumbnail: String(t.thumbnail || '').slice(0, 500),
+          duration: String(t.duration || 'YT').slice(0, 20),
+          addedAt: now,
+        }));
+        const ref = await addDoc(collection(db, 'playlists'), {
+          ownerId: activeUser.uid,
+          title: String(data.title || 'Imported Spotify Playlist').slice(0, 100),
+          description: `Imported ${tracks.length} tracks from Spotify`,
+          coverUrl: tracks[0]?.thumbnail || '',
+          tracks,
+          createdAt: now,
+          updatedAt: now,
+        });
+        setSpotifyUrl('');
+        setLibraryTab('playlists');
+        setActivePlaylistId(ref.id);
+        showToast(`Imported "${data.title}" (${tracks.length} songs)`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Spotify import failed.', true);
+      } finally {
+        setImportingSpotify(false);
+      }
+    },
+    [spotifyUrl, ensureSignedIn, showToast]
+  );
+
   const visibleStations = useMemo(() => {
     if (selectedMood === 'All') return CURATED_STATIONS;
     return CURATED_STATIONS.filter((s) => s.mood === selectedMood);
@@ -543,7 +590,7 @@ export default function App() {
             <div className="brand-mark">
               <Disc3 size={18} />
             </div>
-            <span className="brand-name">surya-yt</span>
+            <span className="brand-name">Auromax</span>
           </div>
           <button
             type="button"
@@ -648,13 +695,13 @@ export default function App() {
         </div>
 
         <a
-          href="/surya-yt.apk"
-          download="surya-yt.apk"
+          href="/auromax.apk"
+          download="Auromax.apk"
           className="btn-secondary"
           style={{ justifyContent: 'center', borderRadius: 10 }}
         >
           <Smartphone size={15} />
-          <span>Get Android APK</span>
+          <span>Get Auromax APK</span>
         </a>
 
         <div className="auth-card">
@@ -1070,7 +1117,24 @@ export default function App() {
                   </a>
                 )}
               </div>
-            ) : activePlaylist ? (
+            ) : (
+              <>
+                <form className="paste-url-bar" onSubmit={handleImportSpotify}>
+                  <input
+                    type="text"
+                    className="text-input"
+                    placeholder="Import public Spotify playlist URL (https://open.spotify.com/playlist/...)"
+                    value={spotifyUrl}
+                    onChange={(e) => setSpotifyUrl(e.target.value)}
+                  />
+                  <button type="submit" className="btn-secondary" disabled={importingSpotify}>
+                    <ListMusic size={15} />
+                    <span>{importingSpotify ? 'Importing...' : 'Import Spotify'}</span>
+                  </button>
+                </form>
+              </>
+            )}
+            {user && (activePlaylist ? (
               <section>
                 <div className="hero-station" style={{ marginBottom: 18 }}>
                   <div className="hero-art-wrap">
@@ -1229,7 +1293,7 @@ export default function App() {
                   </div>
                 ))}
               </div>
-            )}
+            ))}
           </>
         )}
 

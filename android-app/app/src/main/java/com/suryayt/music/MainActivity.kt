@@ -125,7 +125,6 @@ fun SuryaYTApp() {
     var playerExpanded by remember { mutableStateOf(false) }
 
     var searchQuery by remember { mutableStateOf("") }
-    var urlPaste by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<Track>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf<String?>(null) }
@@ -138,6 +137,9 @@ fun SuryaYTApp() {
     var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
     var playlistDialogTrack by remember { mutableStateOf<Track?>(null) }
     var showPlaylistDialog by remember { mutableStateOf(false) }
+    var showSpotifyDialog by remember { mutableStateOf(false) }
+    var spotifyImporting by remember { mutableStateOf(false) }
+    var spotifyImportError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         SuryaApi.fetchTamilFresh().onSuccess { list ->
@@ -179,20 +181,32 @@ fun SuryaYTApp() {
         }
     }
 
-    fun resolveAndPlayUrl(raw: String) {
-        val trimmed = raw.trim()
+    fun importSpotifyPlaylist(url: String) {
+        val trimmed = url.trim()
         if (trimmed.isEmpty()) return
-        searching = true
-        searchError = null
+        spotifyImporting = true
+        spotifyImportError = null
         scope.launch {
-            SuryaApi.resolveYouTubeUrl(trimmed)
-                .onSuccess {
-                    urlPaste = ""
-                    PlaybackEngine.playTrackNow(context, it)
-                    playerExpanded = true
+            SuryaApi.importSpotifyPlaylist(trimmed)
+                .onSuccess { (title, tracks) ->
+                    if (tracks.isEmpty()) {
+                        spotifyImportError = "No playable tracks matched from this playlist."
+                    } else {
+                        val imported = Playlist(
+                            id = UUID.randomUUID().toString(),
+                            title = title,
+                            tracks = tracks
+                        )
+                        val next = listOf(imported) + playlists
+                        playlists = next
+                        store.savePlaylists(next)
+                        selectedPlaylistId = imported.id
+                        activeTab = AppTab.LIBRARY
+                        showSpotifyDialog = false
+                    }
                 }
-                .onFailure { searchError = it.message ?: "Invalid YouTube link" }
-            searching = false
+                .onFailure { spotifyImportError = it.message ?: "Spotify import failed" }
+            spotifyImporting = false
         }
     }
 
@@ -337,9 +351,6 @@ fun SuryaYTApp() {
                                 runSearch(searchQuery, enabled)
                             }
                         },
-                        urlPaste = urlPaste,
-                        onUrlPasteChange = { urlPaste = it },
-                        onResolveUrl = { resolveAndPlayUrl(urlPaste) },
                         results = searchResults,
                         searching = searching,
                         error = searchError,
@@ -368,6 +379,10 @@ fun SuryaYTApp() {
                         onCreateNewPlaylist = {
                             playlistDialogTrack = null
                             showPlaylistDialog = true
+                        },
+                        onImportSpotify = {
+                            spotifyImportError = null
+                            showSpotifyDialog = true
                         },
                         onDeletePlaylist = { id ->
                             val next = playlists.filterNot { it.id == id }
@@ -483,6 +498,17 @@ fun SuryaYTApp() {
             )
         }
 
+        if (showSpotifyDialog) {
+            SpotifyImportDialog(
+                importing = spotifyImporting,
+                errorText = spotifyImportError,
+                onDismiss = {
+                    if (!spotifyImporting) showSpotifyDialog = false
+                },
+                onImport = { url -> importSpotifyPlaylist(url) }
+            )
+        }
+
         BootSplashOverlay(visible = showBoot)
     }
 }
@@ -501,21 +527,13 @@ private fun TopTelemetryHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Column {
-            Text(
-                text = "surya-yt",
-                color = TextBone,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.6.sp
-            )
-            Text(
-                text = "YOUTUBE AUDIO MATRIX",
-                color = CyanSignal,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 10.sp
-            )
-        }
+        Text(
+            text = "Auromax",
+            color = TextBone,
+            fontSize = 23.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.6.sp
+        )
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -557,7 +575,7 @@ private fun DiscoverScreen(
     onAddPlaylist: (Track) -> Unit,
     onQueueTrack: (Track) -> Unit
 ) {
-    val moods = listOf("All", "New Tamil", "Anirudh", "ARR", "Yuvan")
+    val moods = listOf("All", "New Tamil", "Romantic", "Energetic", "ARR", "Yuvan")
     val stations = remember(selectedMood) {
         if (selectedMood == "All") CURATED_STATIONS
         else CURATED_STATIONS.filter { it.mood == selectedMood }
@@ -569,75 +587,93 @@ private fun DiscoverScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(GlassElevated, PanelSurface)
-                        )
-                    )
-                    .border(1.dp, CyanSignal.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
-                    .padding(16.dp)
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(CURATED_STATIONS, key = { "hero_${it.id}" }) { st ->
+                    val isSelected = st.id == featuredStation.id
+                    Box(
+                        modifier = Modifier
+                            .width(308.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(GlassElevated, PanelSurface)
+                                )
+                            )
+                            .border(
+                                1.5.dp,
+                                if (isSelected) CyanSignal.copy(alpha = 0.7f) else Color(0x22FFFFFF),
+                                RoundedCornerShape(18.dp)
+                            )
+                            .clickable { onSelectStation(st) }
+                            .padding(16.dp)
                     ) {
-                        AsyncImage(
-                            model = featuredStation.tracks.firstOrNull()?.thumbnail,
-                            contentDescription = featuredStation.name,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(78.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "TAMIL SINGLES // ${featuredStation.mood.uppercase()}",
-                                color = VermilionGlow,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = featuredStation.name,
-                                color = TextBone,
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = featuredStation.tagline,
-                                color = TextSlate,
-                                fontSize = 12.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                AsyncImage(
+                                    model = st.tracks.firstOrNull()?.thumbnail,
+                                    contentDescription = st.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(72.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "TAMIL SINGLES // ${st.mood.uppercase()}",
+                                        color = VermilionGlow,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = st.name,
+                                        color = TextBone,
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = st.tagline,
+                                        color = TextSlate,
+                                        fontSize = 11.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = { onPlayStation(featuredStation, false) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = CyanSignal,
-                                contentColor = ObsidianBg
-                            ),
-                            shape = RoundedCornerShape(999.dp)
-                        ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Play Songs", fontWeight = FontWeight.Bold)
-                        }
-                        OutlinedButton(
-                            onClick = { onPlayStation(featuredStation, true) },
-                            shape = RoundedCornerShape(999.dp)
-                        ) {
-                            Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Shuffle", color = TextBone)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        onSelectStation(st)
+                                        onPlayStation(st, false)
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = CyanSignal,
+                                        contentColor = ObsidianBg
+                                    ),
+                                    shape = RoundedCornerShape(999.dp)
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Play Songs", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        onSelectStation(st)
+                                        onPlayStation(st, true)
+                                    },
+                                    shape = RoundedCornerShape(999.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Shuffle", color = TextBone, fontSize = 12.sp)
+                                }
+                            }
                         }
                     }
                 }
@@ -827,9 +863,6 @@ private fun SearchScreen(
     onSubmitSearch: () -> Unit,
     jukeboxMode: Boolean,
     onToggleJukeboxMode: (Boolean) -> Unit,
-    urlPaste: String,
-    onUrlPasteChange: (String) -> Unit,
-    onResolveUrl: () -> Unit,
     results: List<Track>,
     searching: Boolean,
     error: String?,
@@ -915,33 +948,6 @@ private fun SearchScreen(
 
         item {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = urlPaste,
-                    onValueChange = onUrlPasteChange,
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("Paste YouTube URL or ID") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp)
-                )
-                Button(
-                    onClick = onResolveUrl,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = VermilionGlow,
-                        contentColor = TextBone
-                    ),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("Play", fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-
-        item {
-            Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -1005,6 +1011,7 @@ private fun LibraryScreen(
     selectedPlaylistId: String?,
     onSelectPlaylist: (String?) -> Unit,
     onCreateNewPlaylist: () -> Unit,
+    onImportSpotify: () -> Unit,
     onDeletePlaylist: (String) -> Unit,
     currentTrack: Track?,
     isPlaying: Boolean,
@@ -1058,6 +1065,9 @@ private fun LibraryScreen(
                         },
                         label = { Text("History (${recentlyPlayed.size})") }
                     )
+                }
+                IconButton(onClick = onImportSpotify) {
+                    Icon(Icons.Rounded.CloudDownload, contentDescription = "Import Spotify", tint = VermilionGlow)
                 }
                 IconButton(onClick = onCreateNewPlaylist) {
                     Icon(Icons.Rounded.AddCircle, contentDescription = "New playlist", tint = CyanSignal)
@@ -1713,6 +1723,63 @@ private fun PlaylistDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel", color = TextSlate) }
+        }
+    )
+}
+
+@Composable
+private fun SpotifyImportDialog(
+    importing: Boolean,
+    errorText: String?,
+    onDismiss: () -> Unit,
+    onImport: (String) -> Unit
+) {
+    var url by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PanelSurface,
+        title = { Text("Import Spotify Playlist", color = TextBone) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Paste a public Spotify playlist link. Tracks are automatically matched to single songs.",
+                    color = TextSlate,
+                    fontSize = 12.sp
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    placeholder = { Text("https://open.spotify.com/playlist/...") },
+                    singleLine = true,
+                    enabled = !importing
+                )
+                if (importing) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = CyanSignal, strokeWidth = 2.dp)
+                        Text("Matching tracks...", color = CyanSignal, fontSize = 12.sp)
+                    }
+                }
+                errorText?.let {
+                    Text(it, color = VermilionGlow, fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { if (url.isNotBlank()) onImport(url) },
+                enabled = !importing && url.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = CyanSignal, contentColor = ObsidianBg)
+            ) {
+                Text(if (importing) "Importing..." else "Import")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !importing) {
+                Text("Cancel", color = TextSlate)
+            }
         }
     )
 }
