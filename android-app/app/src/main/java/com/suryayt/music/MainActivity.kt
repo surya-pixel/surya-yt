@@ -322,6 +322,25 @@ fun SuryaYTApp() {
                         onSelectStation = { featuredStation = it },
                         freshTamilSongs = freshTamilSongs,
                         recentlyPlayed = recentlyPlayed,
+                        playlists = playlists,
+                        likedTracks = likedTracks,
+                        onOpenPlaylist = { plId ->
+                            selectedPlaylistId = plId
+                            activeTab = AppTab.LIBRARY
+                        },
+                        onPlayPlaylist = { pl ->
+                            if (pl.tracks.isNotEmpty()) {
+                                PlaybackEngine.playTrackNow(context, pl.tracks.first(), pl.tracks)
+                            }
+                        },
+                        onCreatePlaylist = {
+                            playlistDialogTrack = null
+                            showPlaylistDialog = true
+                        },
+                        onImportSpotify = {
+                            spotifyImportError = null
+                            showSpotifyDialog = true
+                        },
                         onPlayStation = { st, shuf ->
                             PlaybackEngine.shuffle = shuf
                             val list = if (shuf) st.tracks.shuffled() else st.tracks
@@ -558,6 +577,8 @@ private fun TopTelemetryHeader(
     }
 }
 
+private const val LIKED_PLAYLIST_ID = "__liked_songs__"
+
 @Composable
 private fun DiscoverScreen(
     selectedMood: String,
@@ -566,6 +587,12 @@ private fun DiscoverScreen(
     onSelectStation: (Station) -> Unit,
     freshTamilSongs: List<Track>,
     recentlyPlayed: List<Track>,
+    playlists: List<Playlist>,
+    likedTracks: List<Track>,
+    onOpenPlaylist: (String) -> Unit,
+    onPlayPlaylist: (Playlist) -> Unit,
+    onCreatePlaylist: () -> Unit,
+    onImportSpotify: () -> Unit,
     onPlayStation: (Station, Boolean) -> Unit,
     currentTrack: Track?,
     isPlaying: Boolean,
@@ -575,12 +602,6 @@ private fun DiscoverScreen(
     onAddPlaylist: (Track) -> Unit,
     onQueueTrack: (Track) -> Unit
 ) {
-    val moods = listOf("All", "New Tamil", "Romantic", "Energetic", "ARR", "Yuvan")
-    val stations = remember(selectedMood) {
-        if (selectedMood == "All") CURATED_STATIONS
-        else CURATED_STATIONS.filter { it.mood == selectedMood }
-    }
-
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -734,6 +755,166 @@ private fun DiscoverScreen(
         }
 
         item {
+            val likedPlaylist = remember(likedTracks) {
+                Playlist(LIKED_PLAYLIST_ID, "Liked Songs", likedTracks)
+            }
+            val homePlaylists = remember(likedPlaylist, playlists) {
+                listOf(likedPlaylist) + playlists
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "YOUR PLAYLISTS // ${homePlaylists.size}",
+                        color = CyanSignal,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "+ SPOTIFY",
+                            color = VermilionGlow,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { onImportSpotify() }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                        Text(
+                            text = "+ NEW",
+                            color = CyanSignal,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { onCreatePlaylist() }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(homePlaylists, key = { "home_pl_${it.id}" }) { pl ->
+                        val isLikedPl = pl.id == LIKED_PLAYLIST_ID
+                        Column(
+                            modifier = Modifier
+                                .width(156.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(PanelSurface)
+                                .border(
+                                    1.dp,
+                                    if (isLikedPl) VermilionGlow.copy(alpha = 0.45f) else Color(0x1AFFFFFF),
+                                    RoundedCornerShape(14.dp)
+                                )
+                                .clickable { onOpenPlaylist(pl.id) }
+                                .padding(9.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(84.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(
+                                        if (isLikedPl) {
+                                            Brush.linearGradient(
+                                                listOf(
+                                                    VermilionGlow.copy(alpha = 0.35f),
+                                                    CyanSignal.copy(alpha = 0.22f)
+                                                )
+                                            )
+                                        } else {
+                                            Brush.linearGradient(
+                                                listOf(GlassElevated, PanelSurface)
+                                            )
+                                        }
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val thumb = pl.tracks.firstOrNull()?.thumbnail
+                                if (!thumb.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = thumb,
+                                        contentDescription = pl.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (isLikedPl) Icons.Rounded.Favorite else Icons.Rounded.QueueMusic,
+                                        contentDescription = pl.title,
+                                        tint = if (isLikedPl) VermilionGlow else CyanSignal,
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                }
+                                if (isLikedPl) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(6.dp)
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .background(ObsidianBg.copy(alpha = 0.78f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Favorite,
+                                            contentDescription = null,
+                                            tint = VermilionGlow,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
+                                if (pl.tracks.isNotEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(6.dp)
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(CyanSignal)
+                                            .clickable { onPlayPlaylist(pl) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = "Play ${pl.title}",
+                                            tint = ObsidianBg,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(7.dp))
+                            Text(
+                                text = pl.title,
+                                color = TextBone,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${pl.tracks.size} ${if (pl.tracks.size == 1) "song" else "songs"}",
+                                color = if (isLikedPl) VermilionGlow else TextSlate,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
             Text(
                 text = "NEWLY RELEASED TAMIL SONGS // SINGLES ONLY",
                 color = VermilionGlow,
@@ -751,103 +932,6 @@ private fun DiscoverScreen(
                 isPlaying = isPlaying,
                 isLiked = likedIds.contains(track.videoId),
                 onPlay = { onPlayTrack(track, freshTamilSongs) },
-                onToggleLike = { onToggleLike(track) },
-                onAddPlaylist = { onAddPlaylist(track) },
-                onQueue = { onQueueTrack(track) }
-            )
-        }
-
-        item {
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                moods.forEach { mood ->
-                    val active = mood == selectedMood
-                    FilterChip(
-                        selected = active,
-                        onClick = { onSelectMood(mood) },
-                        label = {
-                            Text(
-                                mood,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 12.sp
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = CyanSignal,
-                            selectedLabelColor = ObsidianBg,
-                            containerColor = GlassElevated,
-                            labelColor = TextSlate
-                        )
-                    )
-                }
-            }
-        }
-
-        item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(stations, key = { it.id }) { st ->
-                    val selected = st.id == featuredStation.id
-                    Column(
-                        modifier = Modifier
-                            .width(164.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(PanelSurface)
-                            .border(
-                                1.dp,
-                                if (selected) CyanSignal else Color(0x1AFFFFFF),
-                                RoundedCornerShape(14.dp)
-                            )
-                            .clickable { onSelectStation(st) }
-                            .padding(10.dp)
-                    ) {
-                        AsyncImage(
-                            model = st.tracks.firstOrNull()?.thumbnail,
-                            contentDescription = st.name,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(90.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = st.name,
-                            color = TextBone,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = st.mood.uppercase(),
-                            color = CyanSignal,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 10.sp
-                        )
-                    }
-                }
-            }
-        }
-
-        item {
-            Text(
-                text = "${featuredStation.name.uppercase()} // ${featuredStation.tracks.size} SONGS",
-                color = TextSlate,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp
-            )
-        }
-
-        itemsIndexed(featuredStation.tracks, key = { _, t -> "st_${t.videoId}" }) { idx, track ->
-            TrackListItem(
-                track = track,
-                index = idx,
-                isCurrent = currentTrack?.videoId == track.videoId,
-                isPlaying = isPlaying,
-                isLiked = likedIds.contains(track.videoId),
-                onPlay = { onPlayTrack(track, featuredStation.tracks) },
                 onToggleLike = { onToggleLike(track) },
                 onAddPlaylist = { onAddPlaylist(track) },
                 onQueue = { onQueueTrack(track) }
@@ -1021,8 +1105,14 @@ private fun LibraryScreen(
     onAddPlaylist: (Track) -> Unit,
     onQueueTrack: (Track) -> Unit
 ) {
-    val activePl = playlists.find { it.id == selectedPlaylistId }
-    var librarySection by remember { mutableIntStateOf(0) } // 0 = Liked, 1 = Playlists, 2 = History
+    val likedPlaylist = remember(likedTracks) {
+        Playlist(LIKED_PLAYLIST_ID, "Liked Songs", likedTracks)
+    }
+    val allPlaylists = remember(likedPlaylist, playlists) {
+        listOf(likedPlaylist) + playlists
+    }
+    val activePl = allPlaylists.find { it.id == selectedPlaylistId }
+    var librarySection by remember { mutableIntStateOf(0) } // 0 = Playlists (includes Liked), 1 = History
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1042,25 +1132,17 @@ private fun LibraryScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
-                        selected = librarySection == 0 && activePl == null,
+                        selected = librarySection == 0 || activePl != null,
                         onClick = {
                             librarySection = 0
                             onSelectPlaylist(null)
                         },
-                        label = { Text("Liked (${likedTracks.size})") }
+                        label = { Text("Playlists (${allPlaylists.size})") }
                     )
                     FilterChip(
-                        selected = librarySection == 1 || activePl != null,
+                        selected = librarySection == 1 && activePl == null,
                         onClick = {
                             librarySection = 1
-                            onSelectPlaylist(null)
-                        },
-                        label = { Text("Playlists (${playlists.size})") }
-                    )
-                    FilterChip(
-                        selected = librarySection == 2 && activePl == null,
-                        onClick = {
-                            librarySection = 2
                             onSelectPlaylist(null)
                         },
                         label = { Text("History (${recentlyPlayed.size})") }
@@ -1082,13 +1164,42 @@ private fun LibraryScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(activePl.title, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextBone)
-                    TextButton(onClick = { onSelectPlaylist(null) }) {
-                        Text("Back", color = CyanSignal)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(activePl.title, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextBone)
+                        Text(
+                            text = "${activePl.tracks.size} ${if (activePl.tracks.size == 1) "track" else "tracks"}" +
+                                if (activePl.id == LIKED_PLAYLIST_ID) " • Liked Playlist" else "",
+                            color = if (activePl.id == LIKED_PLAYLIST_ID) VermilionGlow else CyanSignal,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (activePl.tracks.isNotEmpty()) {
+                            IconButton(onClick = { onPlayTrack(activePl.tracks.first(), activePl.tracks) }) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = "Play all", tint = CyanSignal)
+                            }
+                        }
+                        TextButton(onClick = { onSelectPlaylist(null) }) {
+                            Text("Back", color = CyanSignal)
+                        }
                     }
                 }
             }
-            itemsIndexed(activePl.tracks) { idx, t ->
+            if (activePl.tracks.isEmpty()) {
+                item {
+                    Text(
+                        text = if (activePl.id == LIKED_PLAYLIST_ID) {
+                            "Tap the heart icon on any song to save it to your Liked Songs playlist."
+                        } else {
+                            "No songs in this playlist yet."
+                        },
+                        color = TextSlate,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+            itemsIndexed(activePl.tracks, key = { idx, t -> "${activePl.id}_${t.videoId}_$idx" }) { idx, t ->
                 TrackListItem(
                     track = t,
                     index = idx,
@@ -1101,29 +1212,80 @@ private fun LibraryScreen(
                     onQueue = { onQueueTrack(t) }
                 )
             }
-        } else if (librarySection == 1) {
-            items(playlists, key = { it.id }) { pl ->
+        } else if (librarySection == 0) {
+            items(allPlaylists, key = { it.id }) { pl ->
+                val isLikedPl = pl.id == LIKED_PLAYLIST_ID
+                val thumb = pl.tracks.firstOrNull()?.thumbnail
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(PanelSurface)
-                        .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(12.dp))
+                        .border(
+                            1.dp,
+                            if (isLikedPl) VermilionGlow.copy(alpha = 0.45f) else Color(0x18FFFFFF),
+                            RoundedCornerShape(14.dp)
+                        )
                         .clickable { onSelectPlaylist(pl.id) }
-                        .padding(14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(pl.title, color = TextBone, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                        Text("${pl.tracks.size} tracks", color = TextSlate, fontSize = 12.sp)
+                    Box(
+                        modifier = Modifier
+                            .size(50.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (isLikedPl) {
+                                    Brush.linearGradient(
+                                        listOf(
+                                            VermilionGlow.copy(alpha = 0.35f),
+                                            CyanSignal.copy(alpha = 0.25f)
+                                        )
+                                    )
+                                } else {
+                                    Brush.linearGradient(listOf(GlassElevated, PanelSurface))
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!thumb.isNullOrBlank()) {
+                            AsyncImage(
+                                model = thumb,
+                                contentDescription = pl.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (isLikedPl) Icons.Rounded.Favorite else Icons.Rounded.QueueMusic,
+                                contentDescription = pl.title,
+                                tint = if (isLikedPl) VermilionGlow else CyanSignal,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
                     }
-                    IconButton(onClick = { onDeletePlaylist(pl.id) }) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = VermilionGlow)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(pl.title, color = TextBone, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        Text(
+                            text = if (isLikedPl) "${pl.tracks.size} tracks • Liked Playlist" else "${pl.tracks.size} tracks",
+                            color = if (isLikedPl) VermilionGlow else TextSlate,
+                            fontSize = 12.sp
+                        )
+                    }
+                    if (pl.tracks.isNotEmpty()) {
+                        IconButton(onClick = { onPlayTrack(pl.tracks.first(), pl.tracks) }) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Play ${pl.title}", tint = CyanSignal)
+                        }
+                    }
+                    if (!isLikedPl) {
+                        IconButton(onClick = { onDeletePlaylist(pl.id) }) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = VermilionGlow)
+                        }
                     }
                 }
             }
-        } else if (librarySection == 2) {
+        } else {
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1160,29 +1322,6 @@ private fun LibraryScreen(
                     isPlaying = isPlaying,
                     isLiked = likedIds.contains(t.videoId),
                     onPlay = { onPlayTrack(t, recentlyPlayed) },
-                    onToggleLike = { onToggleLike(t) },
-                    onAddPlaylist = { onAddPlaylist(t) },
-                    onQueue = { onQueueTrack(t) }
-                )
-            }
-        } else {
-            if (likedTracks.isEmpty()) {
-                item {
-                    Text(
-                        text = "Tap the heart icon on any track to save it to your local library.",
-                        color = TextSlate,
-                        fontSize = 13.sp
-                    )
-                }
-            }
-            itemsIndexed(likedTracks, key = { _, t -> t.videoId }) { idx, t ->
-                TrackListItem(
-                    track = t,
-                    index = idx,
-                    isCurrent = currentTrack?.videoId == t.videoId,
-                    isPlaying = isPlaying,
-                    isLiked = true,
-                    onPlay = { onPlayTrack(t, likedTracks) },
                     onToggleLike = { onToggleLike(t) },
                     onAddPlaylist = { onAddPlaylist(t) },
                     onQueue = { onQueueTrack(t) }
