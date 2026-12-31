@@ -1,0 +1,14 @@
+node_modules/
+dist/
+public/*.apk
+.env*
+.DS_Store
+*.log
+
+# Android build & signing artifacts
+android-app/.gradle/
+android-app/local.properties
+android-app/app/build/
+android-app/**/build/
+*.jks
+*.keystore

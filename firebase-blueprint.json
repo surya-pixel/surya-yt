@@ -1,0 +1,194 @@
+{
+  "entities": {
+    "TrackItem": {
+      "title": "Track Item",
+      "description": "A playable YouTube music track metadata object",
+      "type": "object",
+      "properties": {
+        "videoId": {
+          "type": "string",
+          "description": "11-character YouTube video ID",
+          "maxLength": 20,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Track title",
+          "maxLength": 200
+        },
+        "artist": {
+          "type": "string",
+          "description": "Channel or artist name",
+          "maxLength": 120
+        },
+        "thumbnail": {
+          "type": "string",
+          "description": "Thumbnail image URL",
+          "maxLength": 500
+        },
+        "duration": {
+          "type": "string",
+          "description": "Formatted track duration",
+          "maxLength": 20
+        },
+        "addedAt": {
+          "type": "string",
+          "description": "ISO timestamp when added to playlist",
+          "maxLength": 40
+        }
+      },
+      "required": ["videoId", "title", "artist"]
+    },
+    "Playlist": {
+      "title": "Playlist",
+      "description": "A user-owned music playlist backed by YouTube tracks",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the playlist owner",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "description": "Playlist name",
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional playlist notes",
+          "maxLength": 300
+        },
+        "coverUrl": {
+          "type": "string",
+          "description": "Cover artwork URL from first track or default",
+          "maxLength": 500
+        },
+        "tracks": {
+          "type": "array",
+          "description": "Ordered list of tracks in the playlist",
+          "items": {
+            "type": "object"
+          }
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO creation timestamp",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO update timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": ["ownerId", "title", "tracks", "createdAt", "updatedAt"]
+    },
+    "LikedTrack": {
+      "title": "Liked Track",
+      "description": "A track favorited by a user",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user",
+          "maxLength": 128
+        },
+        "videoId": {
+          "type": "string",
+          "description": "YouTube video ID",
+          "maxLength": 20,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Track title",
+          "maxLength": 200
+        },
+        "artist": {
+          "type": "string",
+          "description": "Artist or channel name",
+          "maxLength": 120
+        },
+        "thumbnail": {
+          "type": "string",
+          "description": "Thumbnail URL",
+          "maxLength": 500
+        },
+        "duration": {
+          "type": "string",
+          "description": "Formatted duration",
+          "maxLength": 20
+        },
+        "likedAt": {
+          "type": "string",
+          "description": "ISO timestamp when liked",
+          "maxLength": 40
+        }
+      },
+      "required": ["ownerId", "videoId", "title", "artist", "likedAt"]
+    },
+    "ListeningHistory": {
+      "title": "Listening History",
+      "description": "Recently played track record for a user",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user",
+          "maxLength": 128
+        },
+        "videoId": {
+          "type": "string",
+          "description": "YouTube video ID",
+          "maxLength": 20,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Track title",
+          "maxLength": 200
+        },
+        "artist": {
+          "type": "string",
+          "description": "Artist or channel name",
+          "maxLength": 120
+        },
+        "thumbnail": {
+          "type": "string",
+          "description": "Thumbnail URL",
+          "maxLength": 500
+        },
+        "duration": {
+          "type": "string",
+          "description": "Formatted duration",
+          "maxLength": 20
+        },
+        "playCount": {
+          "type": "number",
+          "description": "Number of plays"
+        },
+        "lastPlayedAt": {
+          "type": "string",
+          "description": "ISO timestamp of most recent play",
+          "maxLength": 40
+        }
+      },
+      "required": ["ownerId", "videoId", "title", "artist", "playCount", "lastPlayedAt"]
+    }
+  },
+  "firestore": {
+    "/playlists/{playlistId}": {
+      "schema": "Playlist",
+      "description": "User-created music playlists"
+    },
+    "/likedTracks/{likeId}": {
+      "schema": "LikedTrack",
+      "description": "User-favorited YouTube tracks"
+    },
+    "/listeningHistory/{historyId}": {
+      "schema": "ListeningHistory",
+      "description": "User recently played YouTube tracks"
+    }
+  }
+}

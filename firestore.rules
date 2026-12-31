@@ -1,0 +1,202 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - Collection playlists/{playlistId} -> fields: ownerId (string, immutable, <=128), title (string, 1..100), description (string, <=300), coverUrl (string, <=500), tracks (list, <=100), createdAt (string, immutable, <=40), updatedAt (string, <=40)
+// - Collection likedTracks/{likeId} -> fields: ownerId (string, immutable, <=128), videoId (string, immutable, 1..20), title (string, 1..200), artist (string, 1..120), thumbnail (string, <=500), duration (string, <=20), likedAt (string, <=40)
+// - Collection listeningHistory/{historyId} -> fields: ownerId (string, immutable, <=128), videoId (string, immutable, 1..20), title (string, 1..200), artist (string, 1..120), thumbnail (string, <=500), duration (string, <=20), playCount (number, >=1), lastPlayedAt (string, <=40)
+//
+// Access Matrix:
+// - playlists: get/list/delete: owner only (ownerId == request.auth.uid); create: authenticated user with ownerId == request.auth.uid; update: owner only, ownerId & createdAt immutable.
+// - likedTracks: get/list/delete: owner only; create: authenticated user with ownerId == request.auth.uid; update: owner only, ownerId & videoId immutable.
+// - listeningHistory: get/list/delete: owner only; create: authenticated user with ownerId == request.auth.uid; update: owner only, ownerId & videoId immutable.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidUrlOrEmpty(url) {
+      return url is string
+        && url.size() <= 500
+        && (url == '' || url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    function isValidVideoId(videoId) {
+      return videoId is string
+        && videoId.size() >= 1
+        && videoId.size() <= 20
+        && videoId.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidPlaylist(data) {
+      return hasRequiredFields([
+          'ownerId',
+          'title',
+          'description',
+          'coverUrl',
+          'tracks',
+          'createdAt',
+          'updatedAt'
+        ])
+        && hasOnlyAllowedFields([
+          'ownerId',
+          'title',
+          'description',
+          'coverUrl',
+          'tracks',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 100
+        && data.description is string
+        && data.description.size() <= 300
+        && isValidUrlOrEmpty(data.coverUrl)
+        && data.tracks is list
+        && data.tracks.size() <= 100
+        && data.createdAt is string
+        && data.createdAt.size() >= 1
+        && data.createdAt.size() <= 40
+        && data.updatedAt is string
+        && data.updatedAt.size() >= 1
+        && data.updatedAt.size() <= 40;
+    }
+
+    function isValidLikedTrack(data) {
+      return hasRequiredFields([
+          'ownerId',
+          'videoId',
+          'title',
+          'artist',
+          'thumbnail',
+          'duration',
+          'likedAt'
+        ])
+        && hasOnlyAllowedFields([
+          'ownerId',
+          'videoId',
+          'title',
+          'artist',
+          'thumbnail',
+          'duration',
+          'likedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && isValidVideoId(data.videoId)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 200
+        && data.artist is string
+        && data.artist.size() >= 1
+        && data.artist.size() <= 120
+        && isValidUrlOrEmpty(data.thumbnail)
+        && data.duration is string
+        && data.duration.size() <= 20
+        && data.likedAt is string
+        && data.likedAt.size() >= 1
+        && data.likedAt.size() <= 40;
+    }
+
+    function isValidHistoryItem(data) {
+      return hasRequiredFields([
+          'ownerId',
+          'videoId',
+          'title',
+          'artist',
+          'thumbnail',
+          'duration',
+          'playCount',
+          'lastPlayedAt'
+        ])
+        && hasOnlyAllowedFields([
+          'ownerId',
+          'videoId',
+          'title',
+          'artist',
+          'thumbnail',
+          'duration',
+          'playCount',
+          'lastPlayedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && isValidVideoId(data.videoId)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 200
+        && data.artist is string
+        && data.artist.size() >= 1
+        && data.artist.size() <= 120
+        && isValidUrlOrEmpty(data.thumbnail)
+        && data.duration is string
+        && data.duration.size() <= 20
+        && data.playCount is number
+        && data.playCount >= 1
+        && data.lastPlayedAt is string
+        && data.lastPlayedAt.size() >= 1
+        && data.lastPlayedAt.size() <= 40;
+    }
+
+    match /playlists/{playlistId} {
+      allow get, list: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidPlaylist(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && isValidPlaylist(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+      allow delete: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /likedTracks/{likeId} {
+      allow get, list: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidLikedTrack(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && isValidLikedTrack(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'videoId']);
+      allow delete: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /listeningHistory/{historyId} {
+      allow get, list: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidHistoryItem(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && isValidHistoryItem(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'videoId']);
+      allow delete: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+    }
+  }
+}

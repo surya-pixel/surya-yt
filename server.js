@@ -1,0 +1,337 @@
+import express from 'express';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const app = express();
+app.use(express.json());
+
+const PORT = Number(process.env.PORT || 8080);
+const HOST = process.env.K_SERVICE ? '0.0.0.0' : '127.0.0.1';
+
+const YT_ID_REGEX = /^[a-zA-Z0-9_-]{11}$/;
+
+function extractYouTubeId(input) {
+  if (!input || typeof input !== 'string') return null;
+  const trimmed = input.trim();
+  if (YT_ID_REGEX.test(trimmed)) return trimmed;
+
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.replace(/^www\./, '').toLowerCase();
+    if (host === 'youtu.be') {
+      const seg = parsed.pathname.split('/').filter(Boolean)[0];
+      return seg && YT_ID_REGEX.test(seg) ? seg : null;
+    }
+    if (
+      host === 'youtube.com' ||
+      host === 'm.youtube.com' ||
+      host === 'music.youtube.com' ||
+      host === 'youtube-nocookie.com'
+    ) {
+      const v = parsed.searchParams.get('v');
+      if (v && YT_ID_REGEX.test(v)) return v;
+      const parts = parsed.pathname.split('/').filter(Boolean);
+      if (parts.length >= 2 && ['embed', 'shorts', 'live', 'v'].includes(parts[0])) {
+        return YT_ID_REGEX.test(parts[1]) ? parts[1] : null;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function collectVideoRenderers(node, out = []) {
+  if (!node || typeof node !== 'object') return out;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      collectVideoRenderers(item, out);
+      if (out.length >= 24) break;
+    }
+    return out;
+  }
+  if (node.videoRenderer && node.videoRenderer.videoId) {
+    out.push(node.videoRenderer);
+    return out;
+  }
+  for (const key of Object.keys(node)) {
+    collectVideoRenderers(node[key], out);
+    if (out.length >= 24) break;
+  }
+  return out;
+}
+
+function mapVideoRenderer(v) {
+  const videoId = v.videoId;
+  if (!YT_ID_REGEX.test(videoId)) return null;
+
+  const title = (v.title?.runs || []).map((r) => r.text).join('').trim();
+  const artist =
+    (v.ownerText?.runs || []).map((r) => r.text).join('').trim() ||
+    (v.longBylineText?.runs || []).map((r) => r.text).join('').trim() ||
+    'YouTube';
+
+  const duration =
+    v.lengthText?.simpleText ||
+    v.thumbnailOverlays?.find((o) => o.thumbnailOverlayTimeStatusRenderer)
+      ?.thumbnailOverlayTimeStatusRenderer?.text?.simpleText ||
+    'LIVE';
+
+  const thumbs = v.thumbnail?.thumbnails || [];
+  const thumbnail =
+    thumbs[thumbs.length - 1]?.url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+
+  const viewCount = v.shortViewCountText?.simpleText || v.viewCountText?.simpleText || '';
+
+  if (!title) return null;
+  return {
+    videoId,
+    title: title.slice(0, 200),
+    artist: artist.slice(0, 120),
+    thumbnail: thumbnail.startsWith('http')
+      ? thumbnail
+      : `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+    duration: String(duration).slice(0, 20),
+    viewCount: String(viewCount).slice(0, 40),
+  };
+}
+
+app.get('/api/health', (_req, res) => {
+  res.json({ status: 'ok', service: 'surya-yt' });
+});
+
+app.get('/api/youtube/resolve', async (req, res) => {
+  const raw = String(req.query.url || '').trim();
+  const videoId = extractYouTubeId(raw);
+  if (!videoId) {
+    return res.status(400).json({
+      error: 'Please enter a valid YouTube video URL or 11-character video ID.',
+    });
+  }
+
+  try {
+    const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(
+      `https://www.youtube.com/watch?v=${videoId}`
+    )}&format=json`;
+    const response = await fetch(oembedUrl);
+    if (!response.ok) {
+      return res.status(404).json({
+        error: 'This YouTube video could not be found or does not allow embedding.',
+      });
+    }
+    const data = await response.json();
+    return res.json({
+      track: {
+        videoId,
+        title: String(data.title || 'YouTube Track').slice(0, 200),
+        artist: String(data.author_name || 'YouTube').slice(0, 120),
+        thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+        duration: 'YT',
+      },
+    });
+  } catch (err) {
+    return res.status(502).json({
+      error: `Failed to resolve YouTube metadata: ${err instanceof Error ? err.message : 'Network error'}`,
+    });
+  }
+});
+
+app.get('/api/youtube/search', async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (!q) {
+    return res.status(400).json({ error: 'Search query is required.' });
+  }
+
+  // If user directly pasted a YouTube URL or ID into the search box, resolve it immediately
+  const directId = extractYouTubeId(q);
+  if (directId) {
+    try {
+      const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(
+        `https://www.youtube.com/watch?v=${directId}`
+      )}&format=json`;
+      const r = await fetch(oembedUrl);
+      if (r.ok) {
+        const d = await r.json();
+        return res.json({
+          source: 'oembed',
+          tracks: [
+            {
+              videoId: directId,
+              title: String(d.title || 'YouTube Track').slice(0, 200),
+              artist: String(d.author_name || 'YouTube').slice(0, 120),
+              thumbnail: `https://i.ytimg.com/vi/${directId}/hqdefault.jpg`,
+              duration: 'YT',
+            },
+          ],
+        });
+      }
+    } catch {
+      // fall through to search
+    }
+  }
+
+  // Optional official YouTube Data API v3 when YOUTUBE_API_KEY is present
+  if (process.env.YOUTUBE_API_KEY) {
+    try {
+      const apiUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&videoCategoryId=10&maxResults=18&q=${encodeURIComponent(
+        q
+      )}&key=${encodeURIComponent(process.env.YOUTUBE_API_KEY)}`;
+      const apiRes = await fetch(apiUrl);
+      if (apiRes.ok) {
+        const payload = await apiRes.json();
+        const tracks = (payload.items || [])
+          .filter((item) => item?.id?.videoId)
+          .map((item) => ({
+            videoId: item.id.videoId,
+            title: String(item.snippet?.title || 'Untitled').slice(0, 200),
+            artist: String(item.snippet?.channelTitle || 'YouTube').slice(0, 120),
+            thumbnail:
+              item.snippet?.thumbnails?.high?.url ||
+              `https://i.ytimg.com/vi/${item.id.videoId}/hqdefault.jpg`,
+            duration: 'MUSIC',
+          }));
+        return res.json({ source: 'youtube-data-api', tracks });
+      }
+    } catch {
+      // fall through to YouTube web search extraction
+    }
+  }
+
+  try {
+    const searchQuery = q.toLowerCase().includes('music') || q.toLowerCase().includes('audio')
+      ? q
+      : `${q} music`;
+    const ytUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(searchQuery)}`;
+    const ytRes = await fetch(ytUrl, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+    });
+
+    if (!ytRes.ok) {
+      return res.status(502).json({ error: `YouTube search returned HTTP ${ytRes.status}.` });
+    }
+
+    const html = await ytRes.text();
+    const match = html.match(/var ytInitialData = (\{.+?\});<\/script>/);
+    if (!match) {
+      return res.status(502).json({ error: 'Unable to parse YouTube search results right now.' });
+    }
+
+    const data = JSON.parse(match[1]);
+    const renderers = collectVideoRenderers(data);
+    const seen = new Set();
+    const tracks = [];
+    for (const r of renderers) {
+      if (seen.has(r.videoId)) continue;
+      const mapped = mapVideoRenderer(r);
+      if (mapped) {
+        seen.add(mapped.videoId);
+        tracks.push(mapped);
+      }
+      if (tracks.length >= 18) break;
+    }
+
+    return res.json({ source: 'youtube-web', tracks });
+  } catch (err) {
+    return res.status(502).json({
+      error: `YouTube search failed: ${err instanceof Error ? err.message : 'Network error'}`,
+    });
+  }
+});
+
+function parseDurationMinutes(dur) {
+  if (!dur || dur === 'LIVE') return 999;
+  const parts = String(dur).split(':').map(Number);
+  if (parts.some(Number.isNaN)) return 999;
+  if (parts.length === 3) return parts[0] * 60 + parts[1];
+  if (parts.length === 2) return parts[0];
+  return 0;
+}
+
+function isSingleSongTrack(track) {
+  const lower = (track.title || '').toLowerCase();
+  const banned = [
+    'jukebox',
+    'full album',
+    'non stop',
+    'non-stop',
+    'mashup',
+    'compilation',
+    'back to back',
+    'medley',
+    'playlist',
+    'all songs',
+    'hits of',
+    '1 hour',
+    '2 hour',
+    '3 hour',
+  ];
+  if (banned.some((b) => lower.includes(b))) return false;
+  const mins = parseDurationMinutes(track.duration);
+  return mins >= 1 && mins <= 10;
+}
+
+app.get('/api/youtube/tamil-fresh', async (_req, res) => {
+  try {
+    const queries = [
+      'new tamil video song 2025 2026 official',
+      'trending tamil melody video song',
+    ];
+    const all = [];
+    const seen = new Set();
+    for (const q of queries) {
+      const ytUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`;
+      const ytRes = await fetch(ytUrl, {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      });
+      if (!ytRes.ok) continue;
+      const html = await ytRes.text();
+      const match = html.match(/var ytInitialData = (\{.+?\});<\/script>/);
+      if (!match) continue;
+      const data = JSON.parse(match[1]);
+      for (const r of collectVideoRenderers(data)) {
+        if (seen.has(r.videoId)) continue;
+        const mapped = mapVideoRenderer(r);
+        if (mapped && isSingleSongTrack(mapped)) {
+          seen.add(mapped.videoId);
+          all.push(mapped);
+        }
+        if (all.length >= 16) break;
+      }
+      if (all.length >= 16) break;
+    }
+    return res.json({ tracks: all });
+  } catch (err) {
+    return res.status(502).json({
+      error: `Failed to fetch Tamil songs: ${err instanceof Error ? err.message : 'Network error'}`,
+    });
+  }
+});
+
+app.get('/surya-yt.apk', (_req, res) => {
+  const apkPath = path.join(__dirname, 'public', 'surya-yt.apk');
+  res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+  res.setHeader('Content-Disposition', 'attachment; filename="surya-yt.apk"');
+  res.sendFile(apkPath);
+});
+
+const distDir = path.join(__dirname, 'dist');
+app.use(express.static(distDir));
+
+app.get('*', (_req, res) => {
+  res.sendFile(path.join(distDir, 'index.html'));
+});
+
+app.listen(PORT, HOST, () => {
+  console.log(`Sonora server listening at http://localhost:${PORT}`);
+});
