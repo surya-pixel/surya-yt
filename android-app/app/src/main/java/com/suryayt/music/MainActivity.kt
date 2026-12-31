@@ -18,13 +18,16 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,6 +44,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -50,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
@@ -124,10 +130,23 @@ fun SuryaYTApp() {
     var searching by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf<String?>(null) }
     var jukeboxMode by remember { mutableStateOf(store.loadJukeboxMode()) }
+    var lastSearchedKey by remember { mutableStateOf("") }
 
     var likedTracks by remember { mutableStateOf(store.loadLikedTracks()) }
     var playlists by remember { mutableStateOf(store.loadPlaylists()) }
     var recentlyPlayed by remember { mutableStateOf(store.loadRecentlyPlayed()) }
+    var stationExtras by remember { mutableStateOf(store.loadStationExtras()) }
+    val liveStations = remember(stationExtras) {
+        CURATED_STATIONS.map { st ->
+            val extras = stationExtras[st.id].orEmpty()
+            if (extras.isEmpty()) st
+            else {
+                val baseIds = st.tracks.map { it.videoId }.toHashSet()
+                val uniqExtras = extras.filterNot { baseIds.contains(it.videoId) }
+                st.copy(tracks = st.tracks + uniqExtras)
+            }
+        }
+    }
     var freshTamilSongs by remember { mutableStateOf(CURATED_STATIONS.first().tracks) }
     var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
     var playlistDialogTrack by remember { mutableStateOf<Track?>(null) }
@@ -135,6 +154,17 @@ fun SuryaYTApp() {
     var showSpotifyDialog by remember { mutableStateOf(false) }
     var spotifyImporting by remember { mutableStateOf(false) }
     var spotifyImportError by remember { mutableStateOf<String?>(null) }
+    var showQueueEditorSheet by remember { mutableStateOf(false) }
+    var showAddToQueueDialog by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        PlaybackEngine.setStationExpandedListener { stId, fresh ->
+            stationExtras = store.appendStationExtras(stId, fresh)
+        }
+        onDispose {
+            PlaybackEngine.setStationExpandedListener(null)
+        }
+    }
 
     LaunchedEffect(Unit) {
         SuryaApi.fetchTamilFresh().onSuccess { list ->
@@ -161,19 +191,43 @@ fun SuryaYTApp() {
         store.saveLikedTracks(next)
     }
 
+    var searchGeneration by remember { mutableIntStateOf(0) }
+
     fun runSearch(q: String, overrideJukebox: Boolean? = null) {
         val trimmed = q.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty()) {
+            searchResults = emptyList()
+            searchError = null
+            searching = false
+            return
+        }
         val allowJukebox = overrideJukebox ?: jukeboxMode
-        activeTab = AppTab.SEARCH
+        lastSearchedKey = "${trimmed}__$allowJukebox"
+        val gen = ++searchGeneration
         searching = true
         searchError = null
         scope.launch {
             SuryaApi.searchYouTube(trimmed, allowJukebox)
-                .onSuccess { searchResults = it }
-                .onFailure { searchError = it.message ?: "Search failed" }
-            searching = false
+                .onSuccess { if (gen == searchGeneration) searchResults = it }
+                .onFailure { if (gen == searchGeneration) searchError = it.message ?: "Search failed" }
+            if (gen == searchGeneration) searching = false
         }
+    }
+
+    LaunchedEffect(searchQuery, jukeboxMode, activeTab) {
+        if (activeTab != AppTab.SEARCH) return@LaunchedEffect
+        val trimmed = searchQuery.trim()
+        if (trimmed.isEmpty()) {
+            searchResults = emptyList()
+            searchError = null
+            searching = false
+            lastSearchedKey = ""
+            return@LaunchedEffect
+        }
+        val key = "${trimmed}__$jukeboxMode"
+        if (key == lastSearchedKey) return@LaunchedEffect
+        delay(380)
+        runSearch(trimmed, jukeboxMode)
     }
 
     fun importSpotifyPlaylist(url: String) {
@@ -205,8 +259,10 @@ fun SuryaYTApp() {
         }
     }
 
-    BackHandler(enabled = playerExpanded || selectedPlaylistId != null) {
+    BackHandler(enabled = showAddToQueueDialog || showQueueEditorSheet || playerExpanded || selectedPlaylistId != null) {
         when {
+            showAddToQueueDialog -> showAddToQueueDialog = false
+            showQueueEditorSheet -> showQueueEditorSheet = false
             playerExpanded -> playerExpanded = false
             selectedPlaylistId != null -> selectedPlaylistId = null
         }
@@ -243,12 +299,7 @@ fun SuryaYTApp() {
             topBar = {
                 TopTelemetryHeader(
                     isPlaying = isPlaying,
-                    isBuffering = isBuffering,
-                    onOpenWeb = {
-                        context.startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse("https://surya-yt-music.cloud.run"))
-                        )
-                    }
+                    isBuffering = isBuffering
                 )
             },
             bottomBar = {
@@ -311,6 +362,7 @@ fun SuryaYTApp() {
             ) { tab ->
                 when (tab) {
                     AppTab.DISCOVER -> DiscoverScreen(
+                        stations = liveStations,
                         selectedMood = selectedMood,
                         onSelectMood = { selectedMood = it },
                         featuredStation = featuredStation,
@@ -337,9 +389,7 @@ fun SuryaYTApp() {
                             showSpotifyDialog = true
                         },
                         onPlayStation = { st, shuf ->
-                            PlaybackEngine.shuffle = shuf
-                            val list = if (shuf) st.tracks.shuffled() else st.tracks
-                            if (list.isNotEmpty()) PlaybackEngine.playTrackNow(context, list.first(), list)
+                            PlaybackEngine.playStation(context, st, shuf)
                         },
                         currentTrack = currentTrack,
                         isPlaying = isPlaying,
@@ -350,7 +400,7 @@ fun SuryaYTApp() {
                             playlistDialogTrack = t
                             showPlaylistDialog = true
                         },
-                        onQueueTrack = { t -> PlaybackEngine.queue = PlaybackEngine.queue + t }
+                        onQueueTrack = { t -> PlaybackEngine.enqueue(context, t) }
                     )
 
                     AppTab.SEARCH -> SearchScreen(
@@ -420,12 +470,13 @@ fun SuryaYTApp() {
                         queue = queue,
                         queueIndex = queueIndex,
                         onJumpTo = { idx -> PlaybackEngine.jumpToIndex(context, idx) },
-                        onRemoveAt = { idx ->
-                            PlaybackEngine.queue = queue.filterIndexed { i, _ -> i != idx }
-                            if (idx < queueIndex) {
-                                PlaybackEngine.queueIndex = (queueIndex - 1).coerceAtLeast(0)
-                            }
+                        onMoveItem = { from, to -> PlaybackEngine.moveQueueItem(from, to) },
+                        onAddPlaylist = { t ->
+                            playlistDialogTrack = t
+                            showPlaylistDialog = true
                         },
+                        onOpenAddSongs = { showAddToQueueDialog = true },
+                        onRemoveAt = { idx -> PlaybackEngine.removeQueueAt(idx) },
                         onClear = {
                             PlaybackEngine.queue = emptyList()
                             PlaybackEngine.queueIndex = 0
@@ -445,6 +496,7 @@ fun SuryaYTApp() {
             currentTrack?.let { track ->
                 FullTelemetryPlayer(
                     track = track,
+                    queueCount = queue.size,
                     isPlaying = isPlaying,
                     isBuffering = isBuffering,
                     currentTime = currentTime,
@@ -477,9 +529,54 @@ fun SuryaYTApp() {
                     onAddPlaylist = {
                         playlistDialogTrack = track
                         showPlaylistDialog = true
-                    }
+                    },
+                    onOpenAddSongs = { showAddToQueueDialog = true },
+                    onOpenQueueEditor = { showQueueEditorSheet = true }
                 )
             }
+        }
+
+        AnimatedVisibility(
+            visible = showQueueEditorSheet,
+            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
+        ) {
+            QueueEditorOverlay(
+                queue = queue,
+                queueIndex = queueIndex,
+                onClose = { showQueueEditorSheet = false },
+                onJumpTo = { idx -> PlaybackEngine.jumpToIndex(context, idx) },
+                onMoveItem = { from, to -> PlaybackEngine.moveQueueItem(from, to) },
+                onAddPlaylist = { t ->
+                    playlistDialogTrack = t
+                    showPlaylistDialog = true
+                },
+                onOpenAddSongs = { showAddToQueueDialog = true },
+                onRemoveAt = { idx -> PlaybackEngine.removeQueueAt(idx) },
+                onClear = {
+                    PlaybackEngine.queue = emptyList()
+                    PlaybackEngine.queueIndex = 0
+                    PlaybackEngine.stopAll()
+                    showQueueEditorSheet = false
+                }
+            )
+        }
+
+        if (showAddToQueueDialog) {
+            val candidatePool = remember(likedTracks, recentlyPlayed, freshTamilSongs) {
+                (likedTracks + recentlyPlayed + freshTamilSongs).distinctBy { it.videoId }
+            }
+            AddSongsToQueueDialog(
+                suggestions = candidatePool,
+                jukeboxMode = jukeboxMode,
+                onDismiss = { showAddToQueueDialog = false },
+                onAddToQueue = { track -> PlaybackEngine.enqueue(context, track) },
+                onPlayNext = { track -> PlaybackEngine.enqueueNext(context, track) },
+                onAddPlaylist = { track ->
+                    playlistDialogTrack = track
+                    showPlaylistDialog = true
+                }
+            )
         }
 
         if (showPlaylistDialog) {
@@ -528,8 +625,7 @@ fun SuryaYTApp() {
 @Composable
 private fun TopTelemetryHeader(
     isPlaying: Boolean,
-    isBuffering: Boolean,
-    onOpenWeb: () -> Unit
+    isBuffering: Boolean
 ) {
     Row(
         modifier = Modifier
@@ -546,27 +642,7 @@ private fun TopTelemetryHeader(
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.6.sp
         )
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            PulsingStatusChip(isPlaying = isPlaying, isBuffering = isBuffering)
-            IconButton(
-                onClick = onOpenWeb,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(GlassElevated)
-                    .border(1.dp, HairlineGlow, CircleShape)
-            ) {
-                Icon(
-                    Icons.Rounded.OpenInNew,
-                    contentDescription = "Open Web Studio",
-                    tint = TextBone,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-        }
+        PulsingStatusChip(isPlaying = isPlaying, isBuffering = isBuffering)
     }
 }
 
@@ -574,6 +650,7 @@ private const val LIKED_PLAYLIST_ID = "__liked_songs__"
 
 @Composable
 private fun DiscoverScreen(
+    stations: List<Station>,
     selectedMood: String,
     onSelectMood: (String) -> Unit,
     featuredStation: Station,
@@ -602,7 +679,7 @@ private fun DiscoverScreen(
     ) {
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(CURATED_STATIONS, key = { "hero_${it.id}" }) { st ->
+                items(stations, key = { "hero_${it.id}" }) { st ->
                     val isSelected = st.id == featuredStation.id
                     Box(
                         modifier = Modifier
@@ -636,7 +713,7 @@ private fun DiscoverScreen(
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "TAMIL SINGLES // ${st.mood.uppercase()}",
+                                        text = "${st.tracks.size} SONGS // ${st.mood.uppercase()}",
                                         color = VermilionGlow,
                                         fontFamily = FontFamily.Monospace,
                                         fontSize = 10.sp,
@@ -697,7 +774,7 @@ private fun DiscoverScreen(
         if (recentlyPlayed.isNotEmpty()) {
             item {
                 Text(
-                    text = "RECENTLY PLAYED TAMIL SONGS // ${recentlyPlayed.size}",
+                    text = "RECENTLY PLAYED SONGS // ${recentlyPlayed.size}",
                     color = CyanSignal,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
@@ -909,7 +986,7 @@ private fun DiscoverScreen(
 
         item {
             Text(
-                text = "NEWLY RELEASED TAMIL SONGS // SINGLES ONLY",
+                text = "NEWLY RELEASED TAMIL SONGS",
                 color = VermilionGlow,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 11.sp,
@@ -1329,76 +1406,503 @@ private fun QueueScreen(
     queue: List<Track>,
     queueIndex: Int,
     onJumpTo: (Int) -> Unit,
+    onMoveItem: (Int, Int) -> Unit,
+    onAddPlaylist: (Track) -> Unit,
+    onOpenAddSongs: () -> Unit,
     onRemoveAt: (Int) -> Unit,
     onClear: () -> Unit
 ) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ReorderableQueueContent(
+        queue = queue,
+        queueIndex = queueIndex,
+        onJumpTo = onJumpTo,
+        onMoveItem = onMoveItem,
+        onAddPlaylist = onAddPlaylist,
+        onOpenAddSongs = onOpenAddSongs,
+        onRemoveAt = onRemoveAt,
+        onClear = onClear
+    )
+}
+
+@Composable
+private fun QueueEditorOverlay(
+    queue: List<Track>,
+    queueIndex: Int,
+    onClose: () -> Unit,
+    onJumpTo: (Int) -> Unit,
+    onMoveItem: (Int, Int) -> Unit,
+    onAddPlaylist: (Track) -> Unit,
+    onOpenAddSongs: () -> Unit,
+    onRemoveAt: (Int) -> Unit,
+    onClear: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianBg.copy(alpha = 0.98f))
+            .clickable(interactionSource = interactionSource, indication = null) { }
+            .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+        ReorderableQueueContent(
+            queue = queue,
+            queueIndex = queueIndex,
+            onJumpTo = onJumpTo,
+            onMoveItem = onMoveItem,
+            onAddPlaylist = onAddPlaylist,
+            onOpenAddSongs = onOpenAddSongs,
+            onRemoveAt = onRemoveAt,
+            onClear = onClear,
+            headerEndAction = {
+                TextButton(onClick = onClose) {
+                    Text("Done", color = CyanSignal, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ReorderableQueueContent(
+    queue: List<Track>,
+    queueIndex: Int,
+    onJumpTo: (Int) -> Unit,
+    onMoveItem: (Int, Int) -> Unit,
+    onAddPlaylist: (Track) -> Unit,
+    onOpenAddSongs: () -> Unit,
+    onRemoveAt: (Int) -> Unit,
+    onClear: () -> Unit,
+    headerEndAction: (@Composable () -> Unit)? = null
+) {
+    val keyedQueue = remember(queue) {
+        val seen = mutableMapOf<String, Int>()
+        queue.map { track ->
+            val count = seen.getOrDefault(track.videoId, 0)
+            seen[track.videoId] = count + 1
+            "${track.videoId}_#$count" to track
+        }
+    }
+    val listState = rememberLazyListState()
+    val latestKeyedQueue by rememberUpdatedState(keyedQueue)
+    val latestOnMove by rememberUpdatedState(onMoveItem)
+    var draggingKey by remember { mutableStateOf<String?>(null) }
+    var dragDeltaY by remember { mutableFloatStateOf(0f) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
                 Text(
                     "ACTIVE QUEUE // ${queue.size}",
                     color = CyanSignal,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
                 )
+                Text(
+                    "Drag ≡ handle to reorder songs",
+                    color = TextSlate,
+                    fontSize = 11.sp
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(CyanSignal.copy(alpha = 0.16f))
+                        .border(1.dp, CyanSignal.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                        .clickable { onOpenAddSongs() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = CyanSignal, modifier = Modifier.size(15.dp))
+                    Text(
+                        "Add Songs",
+                        color = CyanSignal,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
                 if (queue.isNotEmpty()) {
-                    TextButton(onClick = onClear) {
-                        Text("Clear", color = VermilionGlow)
+                    TextButton(onClick = onClear, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                        Text("Clear", color = VermilionGlow, fontSize = 12.sp)
+                    }
+                }
+                headerEndAction?.invoke()
+            }
+        }
+
+        if (queue.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(PanelSurface)
+                    .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(14.dp))
+                    .padding(20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Queue is empty.", color = TextSlate, fontSize = 13.sp)
+                    Button(
+                        onClick = onOpenAddSongs,
+                        colors = ButtonDefaults.buttonColors(containerColor = CyanSignal, contentColor = ObsidianBg)
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add Songs to Queue", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                itemsIndexed(keyedQueue, key = { _, pair -> pair.first }) { idx, (itemKey, track) ->
+                    val active = idx == queueIndex
+                    val isDragging = draggingKey == itemKey
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .zIndex(if (isDragging) 1f else 0f)
+                            .graphicsLayer {
+                                translationY = if (isDragging) dragDeltaY else 0f
+                                scaleX = if (isDragging) 1.02f else 1f
+                                scaleY = if (isDragging) 1.02f else 1f
+                            }
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                when {
+                                    isDragging -> GlassElevated
+                                    active -> CyanSignal.copy(alpha = 0.14f)
+                                    else -> PanelSurface
+                                }
+                            )
+                            .border(
+                                1.dp,
+                                when {
+                                    isDragging -> CyanSignal
+                                    active -> CyanSignal.copy(alpha = 0.6f)
+                                    else -> Color(0x14FFFFFF)
+                                },
+                                RoundedCornerShape(12.dp)
+                            )
+                            .clickable { onJumpTo(idx) }
+                            .padding(horizontal = 8.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .pointerInput(itemKey) {
+                                    detectDragGestures(
+                                        onDragStart = {
+                                            draggingKey = itemKey
+                                            dragDeltaY = 0f
+                                        },
+                                        onDragEnd = {
+                                            draggingKey = null
+                                            dragDeltaY = 0f
+                                        },
+                                        onDragCancel = {
+                                            draggingKey = null
+                                            dragDeltaY = 0f
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            dragDeltaY += dragAmount.y
+                                            val curList = latestKeyedQueue
+                                            val curIndex = curList.indexOfFirst { it.first == itemKey }
+                                            if (curIndex < 0) return@detectDragGestures
+                                            val visible = listState.layoutInfo.visibleItemsInfo
+                                            val curInfo = visible.firstOrNull { it.key == itemKey }
+                                                ?: return@detectDragGestures
+                                            val curCenter = curInfo.offset + dragDeltaY + curInfo.size / 2f
+                                            val hovered = visible.firstOrNull { other ->
+                                                other.key != itemKey &&
+                                                    other.index in curList.indices &&
+                                                    ((other.index > curIndex && curCenter > other.offset + other.size / 2f) ||
+                                                        (other.index < curIndex && curCenter < other.offset + other.size / 2f))
+                                            }
+                                            if (hovered != null) {
+                                                latestOnMove(curIndex, hovered.index)
+                                                dragDeltaY -= (hovered.offset - curInfo.offset)
+                                            }
+                                        }
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Rounded.DragHandle,
+                                contentDescription = "Drag to reorder",
+                                tint = if (isDragging) CyanSignal else TextSlate,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        AsyncImage(
+                            model = track.thumbnail,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(46.dp, 34.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                        )
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                track.title,
+                                color = if (active) CyanSignal else TextBone,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(track.artist, color = TextSlate, fontSize = 11.sp, maxLines = 1)
+                        }
+
+                        IconButton(
+                            onClick = { onAddPlaylist(track) },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.PlaylistAdd,
+                                contentDescription = "Save to playlist",
+                                tint = CyanSignal,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { onRemoveAt(idx) },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Remove from queue",
+                                tint = TextSlate,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+}
 
-        itemsIndexed(queue) { idx, track ->
-            val active = idx == queueIndex
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (active) CyanSignal.copy(alpha = 0.14f) else PanelSurface)
-                    .border(
-                        1.dp,
-                        if (active) CyanSignal.copy(alpha = 0.6f) else Color(0x14FFFFFF),
-                        RoundedCornerShape(12.dp)
-                    )
-                    .clickable { onJumpTo(idx) }
-                    .padding(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                AsyncImage(
-                    model = track.thumbnail,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(48.dp, 36.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        track.title,
-                        color = if (active) CyanSignal else TextBone,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(track.artist, color = TextSlate, fontSize = 11.sp, maxLines = 1)
-                }
-                IconButton(onClick = { onRemoveAt(idx) }) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Remove", tint = TextSlate, modifier = Modifier.size(16.dp))
-                }
-            }
+@Composable
+private fun AddSongsToQueueDialog(
+    suggestions: List<Track>,
+    jukeboxMode: Boolean,
+    onDismiss: () -> Unit,
+    onAddToQueue: (Track) -> Unit,
+    onPlayNext: (Track) -> Unit,
+    onAddPlaylist: (Track) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
+    var results by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var addedIds by remember { mutableStateOf(setOf<String>()) }
+    var searchGen by remember { mutableIntStateOf(0) }
+
+    fun runModalSearch(qStr: String = query) {
+        val q = qStr.trim()
+        if (q.isEmpty()) {
+            results = emptyList()
+            errorText = null
+            searching = false
+            return
+        }
+        val gen = ++searchGen
+        searching = true
+        errorText = null
+        scope.launch {
+            SuryaApi.searchYouTube(q, jukeboxMode)
+                .onSuccess { if (gen == searchGen) results = it }
+                .onFailure { if (gen == searchGen) errorText = it.message ?: "Search failed" }
+            if (gen == searchGen) searching = false
         }
     }
+
+    LaunchedEffect(query, jukeboxMode) {
+        val q = query.trim()
+        if (q.isEmpty()) {
+            results = emptyList()
+            errorText = null
+            searching = false
+            return@LaunchedEffect
+        }
+        delay(380)
+        runModalSearch(q)
+    }
+
+    val shownTracks = if (query.isNotBlank() && results.isNotEmpty()) results else suggestions
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PanelSurface,
+        title = {
+            Text("Add Songs to Queue", color = TextBone, fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("Search Tamil songs...", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { runModalSearch() })
+                    )
+                    IconButton(
+                        onClick = { runModalSearch() },
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(CyanSignal)
+                    ) {
+                        Icon(Icons.Rounded.Search, contentDescription = "Search", tint = ObsidianBg)
+                    }
+                }
+
+                if (searching) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = CyanSignal)
+                }
+
+                errorText?.let {
+                    Text(it, color = VermilionGlow, fontSize = 12.sp)
+                }
+
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(shownTracks, key = { "addq_${it.videoId}" }) { track ->
+                        val justAdded = addedIds.contains(track.videoId)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(GlassElevated)
+                                .padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AsyncImage(
+                                model = track.thumbnail,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(42.dp, 32.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    track.title,
+                                    color = TextBone,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    track.artist,
+                                    color = TextSlate,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { onAddPlaylist(track) },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.PlaylistAdd,
+                                    contentDescription = "Save to playlist",
+                                    tint = TextSlate,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (justAdded) CyanSignal.copy(alpha = 0.25f) else CyanSignal)
+                                    .clickable {
+                                        onPlayNext(track)
+                                        addedIds = addedIds + track.videoId
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    "Next",
+                                    color = if (justAdded) CyanSignal else ObsidianBg,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(1.dp, CyanSignal.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        onAddToQueue(track)
+                                        addedIds = addedIds + track.videoId
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    if (justAdded) "Added" else "+ Queue",
+                                    color = CyanSignal,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(containerColor = CyanSignal, contentColor = ObsidianBg)
+            ) {
+                Text("Done")
+            }
+        }
+    )
 }
 
 @Composable
@@ -1572,6 +2076,7 @@ private fun MiniPlayerDock(
 @Composable
 private fun FullTelemetryPlayer(
     track: Track,
+    queueCount: Int,
     isPlaying: Boolean,
     isBuffering: Boolean,
     currentTime: Float,
@@ -1592,7 +2097,9 @@ private fun FullTelemetryPlayer(
     onSelectRate: (Float) -> Unit,
     onSelectQuality: (StreamQuality) -> Unit,
     onToggleLike: () -> Unit,
-    onAddPlaylist: () -> Unit
+    onAddPlaylist: () -> Unit,
+    onOpenAddSongs: () -> Unit,
+    onOpenQueueEditor: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     Column(
@@ -1618,7 +2125,21 @@ private fun FullTelemetryPlayer(
                 Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Collapse", tint = TextBone)
             }
             PulsingStatusChip(isPlaying = isPlaying, isBuffering = isBuffering)
-            Spacer(modifier = Modifier.size(48.dp))
+            IconButton(
+                onClick = onOpenQueueEditor,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(GlassElevated)
+                    .border(1.dp, CyanSignal.copy(alpha = 0.45f), CircleShape)
+            ) {
+                Icon(
+                    Icons.Rounded.QueueMusic,
+                    contentDescription = "Edit Queue",
+                    tint = CyanSignal,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
 
         OrbitalSpectrumDeck(
@@ -1640,7 +2161,7 @@ private fun FullTelemetryPlayer(
             )
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1669,8 +2190,54 @@ private fun FullTelemetryPlayer(
                         tint = if (isLiked) VermilionGlow else TextSlate
                     )
                 }
-                IconButton(onClick = onAddPlaylist) {
-                    Icon(Icons.Rounded.PlaylistAdd, contentDescription = "Save", tint = TextBone)
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(CyanSignal.copy(alpha = 0.16f))
+                        .border(1.dp, CyanSignal.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                        .clickable { onOpenAddSongs() }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = CyanSignal, modifier = Modifier.size(15.dp))
+                    Text("Add to Queue", color = CyanSignal, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(GlassElevated)
+                        .border(1.dp, HairlineGlow, RoundedCornerShape(999.dp))
+                        .clickable { onAddPlaylist() }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(Icons.Rounded.PlaylistAdd, contentDescription = null, tint = TextBone, modifier = Modifier.size(15.dp))
+                    Text("Add to Playlist", color = TextBone, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(GlassElevated)
+                        .border(1.dp, VermilionGlow.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+                        .clickable { onOpenQueueEditor() }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(Icons.Rounded.DragHandle, contentDescription = null, tint = VermilionGlow, modifier = Modifier.size(15.dp))
+                    Text("Edit Queue ($queueCount)", color = TextBone, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
 

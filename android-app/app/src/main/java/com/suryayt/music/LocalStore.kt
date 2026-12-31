@@ -79,6 +79,37 @@ class LocalStore(context: Context) {
         prefs.edit().putBoolean("jukebox_mode", enabled).apply()
     }
 
+    fun loadStationExtras(): Map<String, List<Track>> {
+        val raw = prefs.getString("station_extras_v1", "{}") ?: "{}"
+        val obj = runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
+        val map = mutableMapOf<String, List<Track>>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val arr = obj.optJSONArray(k) ?: continue
+            map[k] = parseTrackList(arr)
+        }
+        return map
+    }
+
+    fun appendStationExtras(stationId: String, added: List<Track>): Map<String, List<Track>> {
+        if (added.isEmpty()) return loadStationExtras()
+        val current = loadStationExtras().toMutableMap()
+        val existing = current[stationId].orEmpty()
+        val seen = existing.map { it.videoId }.toMutableSet()
+        val merged = existing.toMutableList()
+        for (t in added) {
+            if (seen.add(t.videoId)) merged.add(t)
+        }
+        current[stationId] = merged
+        val root = JSONObject()
+        for ((k, list) in current) {
+            root.put(k, serializeTrackList(list))
+        }
+        prefs.edit().putString("station_extras_v1", root.toString()).apply()
+        return current
+    }
+
     private fun parseTrackList(arr: JSONArray): List<Track> = buildList {
         for (i in 0 until arr.length()) {
             val obj = arr.getJSONObject(i)
