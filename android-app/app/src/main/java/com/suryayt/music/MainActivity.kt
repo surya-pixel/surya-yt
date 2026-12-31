@@ -96,13 +96,8 @@ fun SuryaYTApp() {
     val store = remember { LocalStore(context) }
     val scope = rememberCoroutineScope()
 
-    var showBoot by remember { mutableStateOf(!PlaybackEngine.isPlaying) }
     LaunchedEffect(Unit) {
         PlaybackEngine.streamQuality = store.loadQuality()
-        if (showBoot) {
-            delay(1100)
-            showBoot = false
-        }
     }
 
     var activeTab by remember { mutableStateOf(AppTab.DISCOVER) }
@@ -527,8 +522,6 @@ fun SuryaYTApp() {
                 onImport = { url -> importSpotifyPlaylist(url) }
             )
         }
-
-        BootSplashOverlay(visible = showBoot)
     }
 }
 
