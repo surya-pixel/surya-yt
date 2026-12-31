@@ -49,7 +49,7 @@ function collectVideoRenderers(node, out = []) {
   if (Array.isArray(node)) {
     for (const item of node) {
       collectVideoRenderers(item, out);
-      if (out.length >= 24) break;
+      if (out.length >= 50) break;
     }
     return out;
   }
@@ -59,7 +59,7 @@ function collectVideoRenderers(node, out = []) {
   }
   for (const key of Object.keys(node)) {
     collectVideoRenderers(node[key], out);
-    if (out.length >= 24) break;
+    if (out.length >= 50) break;
   }
   return out;
 }
@@ -201,9 +201,15 @@ app.get('/api/youtube/search', async (req, res) => {
   }
 
   try {
-    const searchQuery = q.toLowerCase().includes('music') || q.toLowerCase().includes('audio')
-      ? q
-      : `${q} music`;
+    const allowJukebox = String(req.query.jukebox || 'false').toLowerCase() === 'true';
+    const searchQuery =
+      q.toLowerCase().includes('music') ||
+      q.toLowerCase().includes('song') ||
+      q.toLowerCase().includes('audio')
+        ? q
+        : allowJukebox
+          ? `${q} music`
+          : `${q} official video song`;
     const ytUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(searchQuery)}`;
     const ytRes = await fetch(ytUrl, {
       headers: {
@@ -230,14 +236,14 @@ app.get('/api/youtube/search', async (req, res) => {
     for (const r of renderers) {
       if (seen.has(r.videoId)) continue;
       const mapped = mapVideoRenderer(r);
-      if (mapped) {
-        seen.add(mapped.videoId);
-        tracks.push(mapped);
-      }
+      if (!mapped) continue;
+      if (!allowJukebox && !isSingleSongTrack(mapped)) continue;
+      seen.add(mapped.videoId);
+      tracks.push(mapped);
       if (tracks.length >= 18) break;
     }
 
-    return res.json({ source: 'youtube-web', tracks });
+    return res.json({ source: 'youtube-web', jukebox: allowJukebox, tracks });
   } catch (err) {
     return res.status(502).json({
       error: `YouTube search failed: ${err instanceof Error ? err.message : 'Network error'}`,

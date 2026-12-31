@@ -83,6 +83,7 @@ export default function App() {
   const [searchResults, setSearchResults] = useState<Track[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [jukeboxMode, setJukeboxMode] = useState(false);
   const [urlInput, setUrlInput] = useState('');
   const [resolvingUrl, setResolvingUrl] = useState(false);
 
@@ -475,14 +476,17 @@ export default function App() {
     [activePlaylistId, showToast]
   );
 
-  const runSearch = useCallback(async (queryText: string) => {
+  const runSearch = useCallback(async (queryText: string, overrideJukebox?: boolean) => {
     const q = queryText.trim();
     if (!q) return;
+    const useJukebox = overrideJukebox ?? jukeboxMode;
     setView('search');
     setSearching(true);
     setSearchError(null);
     try {
-      const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(q)}`);
+      const res = await fetch(
+        `/api/youtube/search?q=${encodeURIComponent(q)}&jukebox=${useJukebox}`
+      );
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'Search failed.');
@@ -493,7 +497,7 @@ export default function App() {
     } finally {
       setSearching(false);
     }
-  }, []);
+  }, [jukeboxMode]);
 
   const handleResolveUrl = useCallback(
     async (e: React.FormEvent) => {
@@ -922,6 +926,19 @@ export default function App() {
           <>
             <div className="view-header">
               <h1 className="view-title">Search YouTube Music</h1>
+              <button
+                type="button"
+                className={`mood-chip ${jukeboxMode ? 'active' : ''}`}
+                onClick={() => {
+                  const next = !jukeboxMode;
+                  setJukeboxMode(next);
+                  if (searchInput.trim()) {
+                    runSearch(searchInput, next);
+                  }
+                }}
+              >
+                {jukeboxMode ? 'Jukebox Mode: ON' : 'Jukebox Mode: OFF (Singles)'}
+              </button>
             </div>
 
             <form className="paste-url-bar" onSubmit={handleResolveUrl}>

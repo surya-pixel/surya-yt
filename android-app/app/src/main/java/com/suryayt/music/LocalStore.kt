@@ -64,9 +64,19 @@ class LocalStore(context: Context) {
 
     fun recordRecentlyPlayed(track: Track): List<Track> {
         val current = loadRecentlyPlayed().filterNot { it.videoId == track.videoId }
-        val updated = (listOf(track) + current).take(20)
+        val updated = (listOf(track) + current).take(50)
         prefs.edit().putString("recently_played", serializeTrackList(updated).toString()).apply()
         return updated
+    }
+
+    fun clearRecentlyPlayed() {
+        prefs.edit().putString("recently_played", "[]").apply()
+    }
+
+    fun loadJukeboxMode(): Boolean = prefs.getBoolean("jukebox_mode", false)
+
+    fun saveJukeboxMode(enabled: Boolean) {
+        prefs.edit().putBoolean("jukebox_mode", enabled).apply()
     }
 
     private fun parseTrackList(arr: JSONArray): List<Track> = buildList {

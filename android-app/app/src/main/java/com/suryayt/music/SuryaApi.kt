@@ -10,10 +10,10 @@ import java.net.URLEncoder
 object SuryaApi {
     private const val BASE_URL = "https://surya-yt-music.cloud.run"
 
-    suspend fun searchYouTube(query: String): Result<List<Track>> = withContext(Dispatchers.IO) {
+    suspend fun searchYouTube(query: String, allowJukebox: Boolean = false): Result<List<Track>> = withContext(Dispatchers.IO) {
         runCatching {
             val encoded = URLEncoder.encode(query.trim(), "UTF-8")
-            val body = getJson("$BASE_URL/api/youtube/search?q=$encoded")
+            val body = getJson("$BASE_URL/api/youtube/search?q=$encoded&jukebox=$allowJukebox")
             val arr = body.optJSONArray("tracks") ?: return@runCatching emptyList()
             buildList {
                 for (i in 0 until arr.length()) {

@@ -19,6 +19,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -128,6 +129,7 @@ fun SuryaYTApp() {
     var searchResults by remember { mutableStateOf<List<Track>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf<String?>(null) }
+    var jukeboxMode by remember { mutableStateOf(store.loadJukeboxMode()) }
 
     var likedTracks by remember { mutableStateOf(store.loadLikedTracks()) }
     var playlists by remember { mutableStateOf(store.loadPlaylists()) }
@@ -162,14 +164,15 @@ fun SuryaYTApp() {
         store.saveLikedTracks(next)
     }
 
-    fun runSearch(q: String) {
+    fun runSearch(q: String, overrideJukebox: Boolean? = null) {
         val trimmed = q.trim()
         if (trimmed.isEmpty()) return
+        val allowJukebox = overrideJukebox ?: jukeboxMode
         activeTab = AppTab.SEARCH
         searching = true
         searchError = null
         scope.launch {
-            SuryaApi.searchYouTube(trimmed)
+            SuryaApi.searchYouTube(trimmed, allowJukebox)
                 .onSuccess { searchResults = it }
                 .onFailure { searchError = it.message ?: "Search failed" }
             searching = false
@@ -326,6 +329,14 @@ fun SuryaYTApp() {
                         query = searchQuery,
                         onQueryChange = { searchQuery = it },
                         onSubmitSearch = { runSearch(searchQuery) },
+                        jukeboxMode = jukeboxMode,
+                        onToggleJukeboxMode = { enabled ->
+                            jukeboxMode = enabled
+                            store.saveJukeboxMode(enabled)
+                            if (searchQuery.isNotBlank()) {
+                                runSearch(searchQuery, enabled)
+                            }
+                        },
                         urlPaste = urlPaste,
                         onUrlPasteChange = { urlPaste = it },
                         onResolveUrl = { resolveAndPlayUrl(urlPaste) },
@@ -347,6 +358,11 @@ fun SuryaYTApp() {
                     AppTab.LIBRARY -> LibraryScreen(
                         likedTracks = likedTracks,
                         playlists = playlists,
+                        recentlyPlayed = recentlyPlayed,
+                        onClearHistory = {
+                            store.clearRecentlyPlayed()
+                            recentlyPlayed = emptyList()
+                        },
                         selectedPlaylistId = selectedPlaylistId,
                         onSelectPlaylist = { selectedPlaylistId = it },
                         onCreateNewPlaylist = {
@@ -809,6 +825,8 @@ private fun SearchScreen(
     query: String,
     onQueryChange: (String) -> Unit,
     onSubmitSearch: () -> Unit,
+    jukeboxMode: Boolean,
+    onToggleJukeboxMode: (Boolean) -> Unit,
     urlPaste: String,
     onUrlPasteChange: (String) -> Unit,
     onResolveUrl: () -> Unit,
@@ -835,7 +853,12 @@ private fun SearchScreen(
                 value = query,
                 onValueChange = onQueryChange,
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Search YouTube songs, mixes, artists...") },
+                placeholder = {
+                    Text(
+                        if (jukeboxMode) "Search Tamil songs, jukeboxes, artists..."
+                        else "Search single Tamil songs & artists..."
+                    )
+                },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onSubmitSearch() }),
@@ -846,6 +869,48 @@ private fun SearchScreen(
                 },
                 shape = RoundedCornerShape(14.dp)
             )
+        }
+
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(PanelSurface)
+                    .border(
+                        1.dp,
+                        if (jukeboxMode) VermilionGlow.copy(alpha = 0.5f) else CyanSignal.copy(alpha = 0.35f),
+                        RoundedCornerShape(12.dp)
+                    )
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (jukeboxMode) "JUKEBOX MODE: ON" else "SINGLE TRACKS ONLY",
+                        color = if (jukeboxMode) VermilionGlow else CyanSignal,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (jukeboxMode) "Includes jukeboxes & long albums" else "Hides jukeboxes & multi-hour mixes",
+                        color = TextSlate,
+                        fontSize = 11.sp
+                    )
+                }
+                Switch(
+                    checked = jukeboxMode,
+                    onCheckedChange = onToggleJukeboxMode,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = ObsidianBg,
+                        checkedTrackColor = VermilionGlow,
+                        uncheckedThumbColor = CyanSignal,
+                        uncheckedTrackColor = GlassElevated
+                    )
+                )
+            }
         }
 
         item {
@@ -935,6 +1000,8 @@ private fun SearchScreen(
 private fun LibraryScreen(
     likedTracks: List<Track>,
     playlists: List<Playlist>,
+    recentlyPlayed: List<Track>,
+    onClearHistory: () -> Unit,
     selectedPlaylistId: String?,
     onSelectPlaylist: (String?) -> Unit,
     onCreateNewPlaylist: () -> Unit,
@@ -948,7 +1015,7 @@ private fun LibraryScreen(
     onQueueTrack: (Track) -> Unit
 ) {
     val activePl = playlists.find { it.id == selectedPlaylistId }
-    var showPlaylistsTab by remember { mutableStateOf(false) }
+    var librarySection by remember { mutableIntStateOf(0) } // 0 = Liked, 1 = Playlists, 2 = History
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -961,22 +1028,35 @@ private fun LibraryScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     FilterChip(
-                        selected = !showPlaylistsTab && activePl == null,
+                        selected = librarySection == 0 && activePl == null,
                         onClick = {
-                            showPlaylistsTab = false
+                            librarySection = 0
                             onSelectPlaylist(null)
                         },
                         label = { Text("Liked (${likedTracks.size})") }
                     )
                     FilterChip(
-                        selected = showPlaylistsTab || activePl != null,
+                        selected = librarySection == 1 || activePl != null,
                         onClick = {
-                            showPlaylistsTab = true
+                            librarySection = 1
                             onSelectPlaylist(null)
                         },
                         label = { Text("Playlists (${playlists.size})") }
+                    )
+                    FilterChip(
+                        selected = librarySection == 2 && activePl == null,
+                        onClick = {
+                            librarySection = 2
+                            onSelectPlaylist(null)
+                        },
+                        label = { Text("History (${recentlyPlayed.size})") }
                     )
                 }
                 IconButton(onClick = onCreateNewPlaylist) {
@@ -1011,7 +1091,7 @@ private fun LibraryScreen(
                     onQueue = { onQueueTrack(t) }
                 )
             }
-        } else if (showPlaylistsTab) {
+        } else if (librarySection == 1) {
             items(playlists, key = { it.id }) { pl ->
                 Row(
                     modifier = Modifier
@@ -1032,6 +1112,48 @@ private fun LibraryScreen(
                         Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = VermilionGlow)
                     }
                 }
+            }
+        } else if (librarySection == 2) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "SONG PLAYED HISTORY // ${recentlyPlayed.size}",
+                        color = CyanSignal,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp
+                    )
+                    if (recentlyPlayed.isNotEmpty()) {
+                        TextButton(onClick = onClearHistory) {
+                            Text("Clear", color = VermilionGlow, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+            if (recentlyPlayed.isEmpty()) {
+                item {
+                    Text(
+                        text = "Songs you play will appear here for quick replay.",
+                        color = TextSlate,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+            itemsIndexed(recentlyPlayed, key = { _, t -> "hist_${t.videoId}" }) { idx, t ->
+                TrackListItem(
+                    track = t,
+                    index = idx,
+                    isCurrent = currentTrack?.videoId == t.videoId,
+                    isPlaying = isPlaying,
+                    isLiked = likedIds.contains(t.videoId),
+                    onPlay = { onPlayTrack(t, recentlyPlayed) },
+                    onToggleLike = { onToggleLike(t) },
+                    onAddPlaylist = { onAddPlaylist(t) },
+                    onQueue = { onQueueTrack(t) }
+                )
             }
         } else {
             if (likedTracks.isEmpty()) {
@@ -1330,6 +1452,7 @@ private fun FullTelemetryPlayer(
     onToggleLike: () -> Unit,
     onAddPlaylist: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1338,6 +1461,7 @@ private fun FullTelemetryPlayer(
                     listOf(Color(0xFF0A0D16), ObsidianBg)
                 )
             )
+            .clickable(interactionSource = interactionSource, indication = null) { }
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(20.dp),
